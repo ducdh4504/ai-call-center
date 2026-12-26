@@ -1,5 +1,9 @@
 # Member demo guide
 
+Start with the [device-free Demo Lab](DEMO_LAB.md). Run **Ba lượt ghi nhớ** and show the caller transcript, response, recording and turn timings. Then run the automated two-endpoint SIP test and compare the received speech counts for both legs. In **Settings**, use the reachability and inference controls separately.
+
+## Human-operated follow-up
+
 1. From Windows CMD, start the existing Compose project with the optional AVA profile. Confirm the app, Asterisk, and AVA containers are healthy.
 2. Open the dashboard and check engine liveness, ARI connection, AudioSocket listening and conversation readiness. Confirm the model names.
 3. Register MicroSIP or another desktop SIP client as 1001 or 1002 at `127.0.0.1:15060` over UDP. Use the matching secret from the existing local `.env`.

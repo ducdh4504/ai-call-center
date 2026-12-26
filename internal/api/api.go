@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"ai-call-center/internal/audio"
+	"ai-call-center/internal/demo"
 	"ai-call-center/internal/recording"
 	"ai-call-center/internal/storage"
 	"ai-call-center/internal/telephony"
@@ -32,15 +33,20 @@ type Server struct {
 	UploadBytes                            int64
 	Models                                 []string
 	AgentToken                             string
+	Lab                                    *demo.Runner
+	SIPDisplayPort                         string
+	providerSlot                           chan struct{}
 	uploads                                chan struct{}
 }
 
 func (s *Server) Handler() http.Handler {
 	s.uploads = make(chan struct{}, 2)
+	s.providerSlot = make(chan struct{}, 1)
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /api/health", s.health)
 	routes.HandleFunc("GET /api/system/status", s.system)
 	routes.HandleFunc("GET /api/calls", s.list)
+	routes.HandleFunc("GET /api/history/calls", s.pageCalls)
 	routes.HandleFunc("GET /api/calls/{id}", s.detail)
 	routes.HandleFunc("GET /api/calls/{id}/audio", s.play)
 	routes.HandleFunc("GET /api/calls/{id}/transcript", s.transcript)
@@ -53,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	routes.HandleFunc("GET /api/calls/{id}/jobs/{job}/export/{format}", s.export)
 	routes.HandleFunc("GET /api/transcriptions/settings", s.settings)
 	s.agentRoutes(routes)
+	s.labRoutes(routes)
 	routes.HandleFunc("POST /api/transcriptions/upload", s.upload)
 	routes.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "API route not found") })
 	static := http.FileServer(http.Dir(s.Web))

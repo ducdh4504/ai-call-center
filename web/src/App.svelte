@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import VoiceAgent from './VoiceAgent.svelte'
+  import Pagination from './Pagination.svelte'
+  import HistoryFilters from './HistoryFilters.svelte'
+  import DemoLab from './DemoLab.svelte'
+  import ProviderPanel from './ProviderPanel.svelte'
+  import { emptyFilters, query, type Page, type Filters } from './lab-api'
 
   type Call = { id: string; source: 'sip' | 'upload'; caller?: string; callee?: string; started: number; answered?: number; ended?: number; duration_seconds: number; status: string }
   type Job = { job_id: number; model: string; status: string; legacy: boolean }
@@ -21,7 +26,13 @@
   let newModel = $state('')
   let player = $state<HTMLAudioElement>()
   let system = $state<System | null>(null)
-  let offset = $state(0)
+  let pageNumber = $state(1)
+  let pageSize = $state(10)
+  let history = $state<Page<Call>>()
+  let filters = $state<Filters>(emptyFilters())
+  const sections = [['overview','Overview'],['history','Call History'],['studio','Audio Studio'],['agent','AI Voice Agent'],['demo','Demo Lab'],['diagnostics','Diagnostics'],['settings','Settings']]
+  let route = $state('overview')
+  let routeID = $state('')
   let loading = $state(true)
   let error = $state('')
   let uploadError = $state('')
@@ -108,8 +119,8 @@
 
   async function loadCalls() {
     const version = ++listRequest
-    const records = await request<Call[]>('/api/calls?offset=' + offset)
-    if (version === listRequest) calls = records
+    const records = await request<Page<Call>>('/api/history/calls?' + query(pageNumber,pageSize,filters))
+    if (version === listRequest) { calls = records.items; history = records }
   }
 
   async function refresh() {
@@ -117,18 +128,18 @@
     refreshing = true
     try {
       const results = await Promise.allSettled([
-        request<System>('/api/system/status').then(value => { system = value }).catch(error => { system = null; throw error }),
-        loadCalls(),
+        (route === 'overview' || !system) ? request<System>('/api/system/status').then(value => { system = value }).catch(error => { system = null; throw error }) : Promise.resolve(),
+        ['overview','history'].includes(route) ? loadCalls() : Promise.resolve(),
         settings ? Promise.resolve() : loadSettings(),
-        selectedID ? refreshSelection(selectedID) : Promise.resolve()
+        route === 'history' && selectedID && (!transcript || ['PENDING','PROCESSING'].includes(transcript.status)) ? refreshSelection(selectedID) : Promise.resolve()
       ])
       const failure = results.find(result => result.status === 'rejected')
       error = failure?.status === 'rejected' ? message(failure.reason) : ''
     } finally { loading = false; refreshing = false }
   }
 
-  function page(change: number) {
-    offset = Math.max(0, offset + change)
+  function page(number: number) {
+    pageNumber = Math.max(1, number)
     loadCalls().catch(failure => { error = message(failure) })
   }
 
@@ -140,8 +151,9 @@
     try {
       const call = await request<Call>('/api/transcriptions/upload', { method: 'POST', body: new FormData(form) })
       form.reset()
-      offset = 0
+      pageNumber = 1
       await select(call)
+      window.location.hash = 'history/' + call.id
       await loadCalls()
     } catch (failure) { uploadError = message(failure) }
     finally { uploading = false }
@@ -182,21 +194,35 @@
   }
 
   onMount(() => {
-    void refresh()
-    const timer = window.setInterval(refresh, 3000)
-    return () => window.clearInterval(timer)
+    const navigate = () => {
+      const [tab, id] = window.location.hash.slice(1).split('/')
+      route = tab === 'upload' ? 'studio' : tab === 'agent-title' ? 'agent' : sections.some(([key]) => key === tab) ? tab : 'overview'
+      routeID = id ?? ''
+      if (route === 'history' && routeID && routeID !== selectedID) {
+        request<Call>(path(routeID)).then(call => { if (routeID === call.id) void select(call) }).catch(failure => { error = message(failure) })
+      }
+      void refresh()
+    }
+    window.addEventListener('hashchange', navigate)
+    navigate()
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 5000)
+    return () => { window.clearInterval(timer); window.removeEventListener('hashchange', navigate) }
   })
 </script>
 
 <header class="masthead">
   <div class="shell header-content">
     <h1>AI Call Center</h1>
-    <a href="#upload">Test audio upload <span aria-hidden="true">↗</span></a>
+    <nav aria-label="Dashboard navigation">
+      {#each sections as [key, name] (key)}
+        <a href={'#' + key} aria-current={route === key ? 'page' : undefined}>{name}</a>
+      {/each}
+    </nav>
   </div>
 </header>
 
 <main class="shell">
-  <section aria-labelledby="system-title">
+  <section aria-labelledby="system-title" hidden={route !== 'overview'}>
     <h2 id="system-title">System status</h2>
     <dl class="status-grid">
       <div><dt>Backend</dt><dd class={{ good: system?.backend === 'HEALTHY' }}>{label(system?.backend ?? (loading ? 'Checking…' : 'UNAVAILABLE'))}</dd></div>
@@ -215,9 +241,17 @@
 
   {#if error}<p role="alert" class="error">{error}</p>{/if}
 
-  <div class="workspace">
+  {#if route === 'overview'}
+    <section class="panel panel-heading">
+      <h2>Recent calls</h2>
+      <ul>{#each calls.slice(0, 5) as call (call.id)}<li><a href={'#history/' + call.id}>{title(call)}</a> · {time(call.started)} · {label(call.status)}</li>{/each}</ul>
+      <ProviderPanel compact />
+    </section>
+  {/if}
+  <div class="workspace" hidden={route !== 'history'}>
     <section class="panel history" aria-labelledby="history-title">
       <div class="panel-heading"><h2 id="history-title">Call history</h2></div>
+      <HistoryFilters models={settings?.models} apply={values => { filters = values; page(1) }} />
       {#if calls.length}
         <div class="table-wrap">
           <table>
@@ -237,9 +271,7 @@
       {:else}
         <p class="empty">{loading ? 'Loading recordings…' : 'No recordings on this page. Place an internal call or upload an audio file.'}</p>
       {/if}
-      {#if offset || calls.length === 50}
-        <div class="pager"><button disabled={!offset} onclick={() => page(-50)}>Previous</button><button disabled={calls.length < 50} onclick={() => page(50)}>Next</button></div>
-      {/if}
+      <Pagination data={history} size={pageSize} navigate={page} resize={size => { pageSize = size; page(1) }} />
     </section>
 
     <section class="panel detail" aria-labelledby="details-title">
@@ -334,7 +366,7 @@
     </section>
   </div>
 
-  <section class="panel upload" id="upload" aria-labelledby="upload-title">
+  <section class="panel upload" id="upload" aria-labelledby="upload-title" hidden={route !== 'studio'}>
     <div>
       <h2 id="upload-title">Audio upload test</h2>
       <p class="subtle" id="upload-formats">WAV, MP3, FLAC or Ogg.{settings ? ' Maximum ' + timestamp(settings.max_recording_seconds * 1000).replace('.000', '') + ' and ' + settings.upload_max_bytes / 1048576 + ' MiB.' : ''}</p>
@@ -353,5 +385,7 @@
     </form>
     {#if uploadError}<p role="alert" class="error">{uploadError}</p>{/if}
   </section>
-  <VoiceAgent />
+  {#if ['agent','diagnostics'].includes(route)}<VoiceAgent target={routeID} mode={route} models={settings?.models ?? []} />{/if}
+  {#if route === 'demo'}<DemoLab />{/if}
+  {#if route === 'settings'}<ProviderPanel />{/if}
 </main>

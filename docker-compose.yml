@@ -16,6 +16,9 @@ services:
       RTP_START: ${RTP_START:-18000}
       RTP_END: ${RTP_END:-18019}
       AVA_ENABLED: ${AVA_ENABLED:-0}
+      DEMO_ENABLED: ${DEMO_ENABLED:-0}
+      DEMO_APP_IP: ${DEMO_APP_IP:-172.29.177.11}
+      DEMO_SIP_SECRET: ${DEMO_SIP_SECRET:-}
     ports:
       - "${SIP_BIND_IP:-127.0.0.1}:${SIP_PORT:-15060}:5060/udp"
       - "${SIP_BIND_IP:-127.0.0.1}:${RTP_START:-18000}-${RTP_END:-18019}:${RTP_START:-18000}-${RTP_END:-18019}/udp"
@@ -32,7 +35,7 @@ services:
       retries: 4
 
   app:
-    image: ai-call-center-app:0.3.0
+    image: ai-call-center-app:0.3.1
     build: .
     init: true
     restart: unless-stopped
@@ -56,12 +59,24 @@ services:
       STT_LANGUAGE: ${STT_LANGUAGE-auto}
       STT_WORKERS: ${STT_WORKERS:-1}
       UPLOAD_MAX_MIB: ${UPLOAD_MAX_MIB:-20}
+      DEMO_ENABLED: ${DEMO_ENABLED:-0}
+      DEMO_SIP_SECRET: ${DEMO_SIP_SECRET:-${ARI_AVA_PASSWORD:-}}
+      DEMO_TIMEOUT_SECONDS: ${DEMO_TIMEOUT_SECONDS:-210}
+      DEMO_SIP_DISPLAY_PORT: ${SIP_PORT:-15060}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_CHAT_PATH: ${LLM_CHAT_PATH:-/v1/chat/completions}
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-ornith-1.5-35b-a3b}
+      TTS_BASE_URL: ${TTS_BASE_URL:-}
+      TTS_SPEECH_PATH: ${TTS_SPEECH_PATH:-/v1/audio/speech}
+      TTS_MODEL_NAME: ${TTS_MODEL_NAME:-kokoro-vietnamese}
     ports:
       - "127.0.0.1:${APP_PORT:-18080}:8080"
     volumes:
       - recordings:/recordings:ro
       - app-data:/state
-    networks: [lab]
+    networks:
+      lab:
+        ipv4_address: ${DEMO_APP_IP:-172.29.177.11}
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:

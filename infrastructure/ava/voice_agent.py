@@ -329,6 +329,7 @@ async def utterances(queue, process_audio, call_id, notify):
     remainder = bytearray()
     consecutive = voiced = 0
     last_voice = 0.0
+    onset = 0.0
     last_idle = time.monotonic()
     overflow = False
 
@@ -351,7 +352,8 @@ async def utterances(queue, process_audio, call_id, notify):
                             duration_ms=round(call.wire_bytes*500/max(1, call.wire_rate)),
                             peak_frame_rms=call.wire_peak)
                 call.wire_bytes = call.wire_peak = 0
-                events.emit(call_id, "vad", "ended", duration_ms=duration, voiced_ms=voiced*20,
+                events.emit(call_id, "vad", "ended", elapsed=time.monotonic()-last_voice,
+                            duration_ms=duration, voiced_ms=voiced*20,
                             silence_timeout_ms=end_ms, reason=reason)
                 await process_audio(bytes(current))
         current.clear()
@@ -386,6 +388,8 @@ async def utterances(queue, process_audio, call_id, notify):
             speech = audioop.rms(pcm, 2) > 100 and detector.is_speech(pcm, RATE)
             if not current:
                 pre.append(pcm)
+                if speech and consecutive == 0:
+                    onset = now
                 consecutive = consecutive + 1 if speech else 0
                 if consecutive < 3:
                     if now - last_idle > 15:
@@ -396,7 +400,7 @@ async def utterances(queue, process_audio, call_id, notify):
                 current.extend(b"".join(pre))
                 voiced = consecutive
                 last_voice = now
-                events.emit(call_id, "vad", "started", silence_timeout_ms=end_ms)
+                events.emit(call_id, "vad", "started", elapsed=now-onset, silence_timeout_ms=end_ms)
                 continue
             if len(current)+FRAME <= maximum*32:
                 current.extend(pcm)

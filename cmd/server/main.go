@@ -9,12 +9,14 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
 	"ai-call-center/internal/api"
 	"ai-call-center/internal/config"
+	"ai-call-center/internal/demo"
 	"ai-call-center/internal/recording"
 	"ai-call-center/internal/storage"
 	"ai-call-center/internal/stt"
@@ -81,6 +83,26 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	value := func(key, fallback string) string {
+		if current := os.Getenv(key); current != "" {
+			return current
+		}
+		return fallback
+	}
+	demoSeconds, err := strconv.Atoi(value("DEMO_TIMEOUT_SECONDS", "210"))
+	if err != nil || demoSeconds < 60 || demoSeconds > 300 {
+		return errors.New("DEMO_TIMEOUT_SECONDS must be between 60 and 300")
+	}
+	models, err := demo.NewProviders(demo.ProviderConfig{STTBase: c.BaseURL, STTPath: c.Path, Language: c.Language, STTModels: c.Models,
+		LLMBase: value("LLM_BASE_URL", c.BaseURL), LLMPath: value("LLM_CHAT_PATH", "/v1/chat/completions"), LLMModel: value("LLM_MODEL_NAME", "ornith-1.5-35b-a3b"),
+		TTSBase: value("TTS_BASE_URL", c.BaseURL), TTSPath: value("TTS_SPEECH_PATH", "/v1/audio/speech"), TTSModel: value("TTS_MODEL_NAME", "kokoro-vietnamese"),
+		Key: c.Key, Timeout: min(c.Timeout, 30*time.Second)})
+	if err != nil {
+		return err
+	}
+	lab := &demo.Runner{Store: db, Root: recordings, Providers: models, Enabled: os.Getenv("DEMO_ENABLED") == "1",
+		Address: "asterisk:5060", Secret: os.Getenv("DEMO_SIP_SECRET"), Timeout: time.Duration(demoSeconds) * time.Second}
+	lab.Init(ctx)
 	pipe := recording.Pipeline{Store: db, Recordings: recordings, Uploads: uploaded, Normalized: normalized,
 		Provider: provider, Defaults: storage.JobOptions{Model: c.Model, Language: c.Language,
 			MaxSeconds: c.MaxSeconds, ChunkSeconds: c.ChunkSeconds}}
@@ -92,7 +114,7 @@ func run() error {
 
 	app := &api.Server{Pipeline: pipe, Web: c.Web, ARIURL: c.ARIURL, ARIPassword: c.ARIPassword,
 		AVAHealthURL: c.AVAHealthURL, UploadBytes: c.UploadBytes, Models: c.Models,
-		AgentToken: os.Getenv("AVA_EVENT_TOKEN")}
+		AgentToken: os.Getenv("AVA_EVENT_TOKEN"), Lab: lab, SIPDisplayPort: value("DEMO_SIP_DISPLAY_PORT", "15060")}
 	server := &http.Server{Addr: c.Listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 60 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
 	result := make(chan error, 1)
@@ -108,6 +130,7 @@ func run() error {
 		}
 	}
 	stop()
+	lab.Wait()
 	workers.Wait()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

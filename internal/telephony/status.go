@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -15,6 +16,40 @@ type Check struct {
 	Media        string                    `json:"media,omitempty"`
 	Live         bool                      `json:"live"`
 	Components   map[string]VoiceComponent `json:"voice_components,omitempty"`
+}
+
+type Endpoint struct {
+	Extension string `json:"extension"`
+	State     string `json:"state"`
+}
+
+func Endpoints(ctx context.Context, address, password string) []Endpoint {
+	result := []Endpoint{}
+	if address == "" || password == "" {
+		return result
+	}
+	base, ok := strings.CutSuffix(address, "/asterisk/info")
+	if !ok {
+		return result
+	}
+	status, body := get(ctx, base+"/endpoints/PJSIP", "callcenter", password)
+	if status != http.StatusOK {
+		return result
+	}
+	var endpoints []struct {
+		Resource string `json:"resource"`
+		State    string `json:"state"`
+	}
+	if json.Unmarshal(body, &endpoints) != nil {
+		return result
+	}
+	for _, e := range endpoints {
+		switch e.Resource {
+		case "1001", "1002", "9101", "9102":
+			result = append(result, Endpoint{e.Resource, e.State})
+		}
+	}
+	return result
 }
 
 type VoiceComponent struct {
@@ -51,7 +86,7 @@ func Asterisk(ctx context.Context, url, password string) Check {
 	code, _ := get(ctx, url, "callcenter", password)
 	switch code {
 	case 200:
-		return Check{State: "HEALTHY"}
+		return Check{State: "HEALTHY", Live: true}
 	case 401, 403:
 		return Check{State: "AUTH_FAILED"}
 	default:

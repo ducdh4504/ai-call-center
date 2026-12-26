@@ -24,5 +24,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /stage/usr/ /usr/
 COPY --from=build /stage/var/lib/asterisk/ /var/lib/asterisk/
 COPY config/ /templates/
-COPY --chmod=0755 entrypoint.sh finalize-recording.sh /usr/local/bin/
+COPY --chmod=0755 entrypoint.sh finalize-recording.sh link-demo.sh /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

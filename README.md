@@ -1,6 +1,16 @@
-# AI Call Center v0.3
+# AI Call Center v0.3.1
 
 A standalone local prototype for two SIP extensions, call recording, and post-call transcription through GPUStack. The Go service uses SQLite and FFmpeg, and the Svelte dashboard shows segment progress, retries, timestamps, versions, and exports. The optional AVA profile adds a Vietnamese voice agent at extension 7000, with live conversation history and per-turn audio diagnostics.
+
+Use **Overview** for service and model status, **Call History** for filters and recordings, **Audio Studio** for uploads, **AI Voice Agent** for conversation history, **Demo Lab** for synthetic SIP/RTP calls, **Diagnostics** for measured turn timings and paginated events, and **Settings** for explicit provider checks.
+
+```cmd
+set "DEMO_ENABLED=1"
+docker compose -f docker-compose.yml -f docker-compose.ava.yml --profile ava up -d --build --wait
+start "" "http://127.0.0.1:18080/#demo"
+```
+
+The lab uses isolated SIP identities 9101 and 9102 and allows one active run. See the [Demo Lab guide](docs/DEMO_LAB.md), [performance benchmark](docs/PERFORMANCE_BENCHMARK.md) and [acceptance results](docs/V031_ACCEPTANCE.md).
 
 ```mermaid
 flowchart LR
@@ -19,10 +29,12 @@ flowchart LR
 
 ```text
 cmd/server/             Go entry point and graceful shutdown
+cmd/stt-benchmark/      Controlled benchmark for approved WAV fixtures
 internal/
   api/                  Dashboard API, uploads, audio and static assets
   audio/                FFmpeg normalization and WAV validation
   config/               Environment configuration
+  demo/                 Local SIP/RTP runner and provider verification
   recording/            Marker discovery and background processing
   storage/              SQLite records and job lifecycle
   stt/                  GPUStack HTTP provider

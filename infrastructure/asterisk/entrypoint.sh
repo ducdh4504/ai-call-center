@@ -16,9 +16,20 @@ case "$SIP_LOCAL_NET" in ''|*[!0-9./]*) echo "Invalid SIP_LOCAL_NET" >&2; exit 1
 
 INSTANCE_ID=$(cut -c1-12 /proc/sys/kernel/random/uuid)
 export INSTANCE_ID
+case "$DEMO_APP_IP" in ''|*[!0-9.]*) echo "Invalid DEMO_APP_IP" >&2; exit 1;; esac
+if [ "${DEMO_ENABLED:-0}" = 1 ]; then
+    demo_seed=${DEMO_SIP_SECRET:-$ARI_AVA_PASSWORD}
+    [ "${#demo_seed}" -ge 16 ] || exit 1
+    DEMO_PASSWORD_9101=$(printf '%s:%s' "$demo_seed" 9101 | sha256sum | cut -d' ' -f1)
+    DEMO_PASSWORD_9102=$(printf '%s:%s' "$demo_seed" 9102 | sha256sum | cut -d' ' -f1)
+    export DEMO_PASSWORD_9101 DEMO_PASSWORD_9102
+else
+    rm -f /etc/asterisk/demo-pjsip.conf
+fi
 for source in /templates/*.conf; do
+    if [ "$source" = /templates/demo-pjsip.conf ] && [ "${DEMO_ENABLED:-0}" != 1 ]; then continue; fi
     target=/etc/asterisk/${source##*/}
-    envsubst '${INSTANCE_ID} ${SIP_LOCAL_NET} ${SIP_ADVERTISE_IP} ${SIP_PORT} ${SIP_1001_PASSWORD} ${SIP_1002_PASSWORD} ${RTP_START} ${RTP_END} ${ARI_STATUS_PASSWORD} ${ARI_AVA_PASSWORD}' < "$source" > "$target"
+    envsubst '${INSTANCE_ID} ${SIP_LOCAL_NET} ${SIP_ADVERTISE_IP} ${SIP_PORT} ${SIP_1001_PASSWORD} ${SIP_1002_PASSWORD} ${RTP_START} ${RTP_END} ${ARI_STATUS_PASSWORD} ${ARI_AVA_PASSWORD} ${DEMO_APP_IP} ${DEMO_PASSWORD_9101} ${DEMO_PASSWORD_9102}' < "$source" > "$target"
     chown asterisk:asterisk "$target"
     chmod 0640 "$target"
 done

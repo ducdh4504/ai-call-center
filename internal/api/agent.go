@@ -3,7 +3,9 @@ package api
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"regexp"
 	"slices"
@@ -19,9 +21,12 @@ func (s *Server) agentRoutes(routes *http.ServeMux) {
 		jsonResponse(w, 200, telephony.AVA(r.Context(), s.AVAHealthURL))
 	})
 	routes.HandleFunc("GET /api/agent/calls", s.agentCalls)
+	routes.HandleFunc("GET /api/history/conversations", s.pageAgent)
+	routes.HandleFunc("GET /api/agent/calls/{id}/events", s.pageEvents)
 	routes.HandleFunc("GET /api/agent/calls/{id}", s.agentDetails)
 	routes.HandleFunc("GET /api/agent/calls/{id}/turns", s.agentTurns)
 	routes.HandleFunc("GET /api/agent/calls/{id}/diagnostics", s.agentDiagnostics)
+	routes.HandleFunc("GET /api/agent/calls/{id}/export/{format}", s.agentExport)
 	routes.HandleFunc("POST /api/agent/events", s.agentIngest)
 }
 
@@ -81,6 +86,7 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 		Turn       int                `json:"turn"`
 		StagesMS   map[string]float64 `json:"stages_ms"`
 		ResponseMS *float64           `json:"speech_end_to_audio_socket_ms,omitempty"`
+		RTPMS      *float64           `json:"caller_tx_end_to_rtp_receive_ms,omitempty"`
 		Failure    string             `json:"failure_stage,omitempty"`
 		Error      string             `json:"error,omitempty"`
 	}
@@ -98,7 +104,11 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 			if event.Stage == "playback" && event.Status == "started" {
 				entry.ResponseMS = event.Elapsed
 			} else {
-				entry.StagesMS[event.Stage] = *event.Elapsed
+				key := event.Stage
+				if event.Stage == "vad" {
+					key = "vad_" + event.Status
+				}
+				entry.StagesMS[key] = *event.Elapsed
 			}
 		}
 		if event.Status == "failed" || event.Status == "empty" || event.Status == "rejected" || event.Status == "disconnected" {
@@ -108,8 +118,58 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if call.Caller == "9101" {
+		receive, err := s.Pipeline.Store.DemoRTPTimings(r.Context(), call.ID)
+		if err != nil {
+			databaseError(w, err)
+			return
+		}
+		for i := range summary {
+			turn := summary[i].Turn
+			if turn > 0 && turn <= len(receive) {
+				summary[i].RTPMS = receive[turn-1]
+			}
+		}
+	}
+	if r.URL.Query().Get("summary") == "1" {
+		items = nil
+	}
 	jsonResponse(w, 200, map[string]any{"timeline": items, "turns": summary,
 		"handset_audible_timestamp": "UNAVAILABLE"})
+}
+
+func (s *Server) agentExport(w http.ResponseWriter, r *http.Request) {
+	format := r.PathValue("format")
+	if format != "txt" && format != "json" {
+		fail(w, 404, "unsupported export format")
+		return
+	}
+	call, ok := s.agentCall(w, r)
+	if !ok {
+		return
+	}
+	turns, err := s.Pipeline.Store.AgentTurns(r.Context(), call.ID)
+	if err != nil {
+		databaseError(w, err)
+		return
+	}
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": call.ID + "-conversation." + format}))
+	if format == "json" {
+		jsonResponse(w, 200, map[string]any{"call": call, "turns": turns})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprintf(w, "Conversation %s\n%s to %s · %s\n\n", call.ID, call.Caller, call.Callee, call.Status)
+	for _, turn := range turns {
+		fmt.Fprintf(w, "Turn %d\n", turn.Index)
+		if turn.Customer != "" {
+			fmt.Fprintf(w, "Caller (%s): %s\n", turn.STT, turn.Customer)
+		}
+		if turn.Assistant != "" {
+			fmt.Fprintf(w, "AI Voice Agent (%s / %s): %s\n", turn.LLM, turn.TTS, turn.Assistant)
+		}
+		fmt.Fprintln(w)
+	}
 }
 
 var eventCode = regexp.MustCompile("^[a-zA-Z0-9_-]{0,64}$")
@@ -180,7 +240,7 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 }
 
 func validAgentEvent(e storage.AgentEvent) bool {
-	return storage.ValidID(e.ID) && storage.ValidID(e.CallID) && (e.Caller == "1001" || e.Caller == "1002") &&
+	return storage.ValidID(e.ID) && storage.ValidID(e.CallID) && (e.Caller == "1001" || e.Caller == "1002" || e.Caller == "9101") &&
 		e.Turn >= 0 && e.Turn <= 10000 && slices.Contains(stages, e.Stage) && slices.Contains(eventStatuses, e.Status) &&
 		e.At > 0 && e.At <= time.Now().Add(time.Minute).UnixMilli() && eventCode.MatchString(e.Code) && len(e.Error) <= 300 &&
 		(e.Elapsed == nil || (*e.Elapsed >= 0 && *e.Elapsed <= 600000))

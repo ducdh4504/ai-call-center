@@ -23,6 +23,7 @@ import (
 type TranscriptionResult struct {
 	Text       string
 	Timestamps json.RawMessage
+	HTTPStatus int
 }
 
 type Provider interface {
@@ -138,7 +139,7 @@ func (p *GPUStack) Transcribe(ctx context.Context, path, model, language string,
 	if p.key != "" && strings.Contains(*response.Text, p.key) {
 		return TranscriptionResult{}, errors.New("GPUStack response contained a credential and was discarded")
 	}
-	return TranscriptionResult{Text: *response.Text, Timestamps: p.timestamps(response.Segments, duration)}, nil
+	return TranscriptionResult{Text: *response.Text, Timestamps: p.timestamps(response.Segments, duration), HTTPStatus: res.StatusCode}, nil
 }
 
 type RequestError struct {

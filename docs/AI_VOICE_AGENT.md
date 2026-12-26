@@ -1,5 +1,7 @@
 # AI Voice Agent
 
+The v0.3.1 [Demo Lab](DEMO_LAB.md) uses private SIP identity 9101 to exercise extension 7000 through Asterisk, AudioSocket, AVA VAD and GPUStack. The Go runner sends synthetic caller speech in PCMU over RTP. AVA receives 8 kHz mono signed-linear AudioSocket samples, sends 16 kHz PCM WAV to STT, and converts Kokoro output to 8 kHz signed-linear playback.
+
 Extension **7000** runs a Vietnamese voice agent when the optional AVA profile is active. Extensions 1001 and 1002 still call each other directly. Each conversation belongs to one SIP call.
 
 ```mermaid

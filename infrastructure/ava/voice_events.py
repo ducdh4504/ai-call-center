@@ -80,7 +80,7 @@ def emit(call_id, stage, status, *, elapsed=None, code="", message="", **fields)
 def start(call_id, channel):
     if not call_id or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,79}", call_id):
         return
-    match = re.fullmatch(r"PJSIP/(1001|1002)-[0-9a-fA-F]+", channel.get("name", ""))
+    match = re.fullmatch(r"PJSIP/(1001|1002|9101)-[0-9a-fA-F]+", channel.get("name", ""))
     if not match or channel.get("dialplan", {}).get("exten") != "7000":
         return
     calls[call_id] = Call(match.group(1))

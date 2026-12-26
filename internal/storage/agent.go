@@ -193,17 +193,23 @@ func (s *Store) AgentEvents(ctx context.Context, id string, after int64) ([]Agen
 	defer rows.Close()
 	result := []AgentEvent{}
 	for rows.Next() {
-		var e AgentEvent
-		var metrics string
-		var elapsed sql.NullFloat64
-		if err = rows.Scan(&e.ID, &e.CallID, &e.Turn, &e.Stage, &e.Status, &e.At, &elapsed, &e.Code, &e.Error, &metrics); err != nil {
+		e, err := scanAgentEvent(rows)
+		if err != nil {
 			return nil, err
 		}
-		if elapsed.Valid {
-			e.Elapsed = &elapsed.Float64
-		}
-		e.Metrics = json.RawMessage(metrics)
 		result = append(result, e)
 	}
 	return result, rows.Err()
+}
+
+func scanAgentEvent(row scanner) (AgentEvent, error) {
+	var e AgentEvent
+	var metrics string
+	var elapsed sql.NullFloat64
+	err := row.Scan(&e.ID, &e.CallID, &e.Turn, &e.Stage, &e.Status, &e.At, &elapsed, &e.Code, &e.Error, &metrics)
+	if elapsed.Valid {
+		e.Elapsed = &elapsed.Float64
+	}
+	e.Metrics = json.RawMessage(metrics)
+	return e, err
 }
