@@ -30,6 +30,7 @@ type Server struct {
 	Pipeline                               recording.Pipeline
 	Web, ARIURL, ARIPassword, AVAHealthURL string
 	UploadBytes                            int64
+	Models                                 []string
 	uploads                                chan struct{}
 }
 
@@ -43,6 +44,13 @@ func (s *Server) Handler() http.Handler {
 	routes.HandleFunc("GET /api/calls/{id}/audio", s.play)
 	routes.HandleFunc("GET /api/calls/{id}/transcript", s.transcript)
 	routes.HandleFunc("POST /api/calls/{id}/transcribe", s.retry)
+	routes.HandleFunc("GET /api/calls/{id}/jobs", s.jobs)
+	routes.HandleFunc("POST /api/calls/{id}/jobs", s.queueJob)
+	routes.HandleFunc("GET /api/calls/{id}/jobs/{job}", s.jobResult)
+	routes.HandleFunc("POST /api/calls/{id}/jobs/{job}/retry", s.retry)
+	routes.HandleFunc("POST /api/calls/{id}/jobs/{job}/segments/{index}/retry", s.retry)
+	routes.HandleFunc("GET /api/calls/{id}/jobs/{job}/export/{format}", s.export)
+	routes.HandleFunc("GET /api/transcriptions/settings", s.settings)
 	routes.HandleFunc("POST /api/transcriptions/upload", s.upload)
 	routes.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "API route not found") })
 	static := http.FileServer(http.Dir(s.Web))
@@ -178,6 +186,15 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) transcript(w http.ResponseWriter, r *http.Request) {
 	if c, ok := s.call(w, r); ok {
+		job, err := s.Pipeline.Store.Result(r.Context(), c.ID, 0)
+		if err == nil {
+			jsonResponse(w, 200, job)
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			databaseError(w, err)
+			return
+		}
 		result := map[string]string{"status": c.Status}
 		if c.Status == storage.Completed {
 			result["text"] = c.Transcript
@@ -214,24 +231,6 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }
 
-func (s *Server) retry(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !storage.ValidID(id) {
-		fail(w, 400, "invalid recording ID")
-		return
-	}
-	err := s.Pipeline.Store.Retry(r.Context(), id)
-	if errors.Is(err, storage.ErrNotRetryable) {
-		fail(w, 409, err.Error())
-		return
-	}
-	if err != nil {
-		databaseError(w, err)
-		return
-	}
-	jsonResponse(w, 202, map[string]string{"id": id, "status": storage.Pending})
-}
-
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	select {
 	case s.uploads <- struct{}{}:
@@ -246,16 +245,6 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "expected a multipart request with one file field")
 		return
 	}
-	part, err := form.NextPart()
-	if err != nil || part.FormName() != "file" || part.FileName() == "" {
-		fail(w, 400, "expected a multipart file field named file")
-		return
-	}
-	extension := strings.ToLower(filepath.Ext(part.FileName()))
-	if audio.Format(extension) == "" {
-		fail(w, 415, "supported audio formats are WAV, MP3, FLAC and Ogg")
-		return
-	}
 	root := s.Pipeline.Uploads
 	temporary, err := os.CreateTemp(root.Name(), ".upload-*")
 	if err != nil {
@@ -264,18 +253,12 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.Remove(temporary.Name())
 	defer temporary.Close()
-	size, err := io.Copy(temporary, io.LimitReader(part, s.UploadBytes+1))
-	var limit *http.MaxBytesError
-	if size > s.UploadBytes || errors.As(err, &limit) {
-		fail(w, 413, "audio upload exceeds size limit")
+	extension, model, ok := readUpload(w, form, temporary, s.UploadBytes)
+	if !ok {
 		return
 	}
-	if err != nil || size == 0 {
-		fail(w, 400, "audio upload is empty or unreadable")
-		return
-	}
-	if _, err = form.NextPart(); err != io.EOF {
-		fail(w, 400, "expected exactly one file field")
+	opts, ok := s.model(w, model)
+	if !ok {
 		return
 	}
 	if _, err = temporary.Seek(0, io.SeekStart); err != nil {
@@ -305,11 +288,16 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
 	c := storage.Call{ID: id, Source: "upload", Started: time.Now().Unix(), Status: storage.Pending, Extension: extension}
-	if err = s.Pipeline.Store.Insert(ctx, c); err != nil {
+	job, err := s.Pipeline.Store.InsertUpload(ctx, c, opts)
+	if err != nil {
 		_ = os.Remove(finalPath)
 		databaseError(w, err)
 		return
 	}
 	w.Header().Set("Location", fmt.Sprintf("/api/calls/%s", id))
-	jsonResponse(w, 202, c)
+	jsonResponse(w, 202, struct {
+		storage.Call
+		JobID int64  `json:"job_id"`
+		Model string `json:"model"`
+	}{c, job.ID, job.Model})
 }

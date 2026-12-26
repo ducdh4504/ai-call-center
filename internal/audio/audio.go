@@ -46,7 +46,7 @@ func Probe(ctx context.Context, input *os.File, extension string) error {
 }
 
 func Normalize(ctx context.Context, input *os.File, extension, output string, maxSeconds int) (float64, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	temp, err := os.CreateTemp(filepath.Dir(output), ".normalize-*.wav")
 	if err != nil {
@@ -75,7 +75,7 @@ func Normalize(ctx context.Context, input *os.File, extension, output string, ma
 		return 0, err
 	}
 	if frames > uint32(maxSeconds*16000) {
-		return 0, fmt.Errorf("unsupported duration: audio exceeds the %d-second STT limit", maxSeconds)
+		return 0, fmt.Errorf("unsupported duration: audio exceeds the %d-second recording limit", maxSeconds)
 	}
 	return float64(frames) / 16000, os.Rename(name, output)
 }
@@ -86,46 +86,51 @@ func wavFrames(path string) (uint32, error) {
 		return 0, err
 	}
 	defer file.Close()
+	frames, _, err := wavData(file)
+	return frames, err
+}
+
+func wavData(file *os.File) (uint32, int64, error) {
 	info, err := file.Stat()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var header [12]byte
 	if _, err = io.ReadFull(file, header[:]); err != nil ||
 		string(header[:4]) != "RIFF" || string(header[8:]) != "WAVE" {
-		return 0, errors.New("FFmpeg output is not a WAV")
+		return 0, 0, errors.New("FFmpeg output is not a WAV")
 	}
 	validFormat := false
 	var chunk [8]byte
 	for {
 		if _, err = io.ReadFull(file, chunk[:]); err != nil {
-			return 0, errors.New("WAV has no audio data")
+			return 0, 0, errors.New("WAV has no audio data")
 		}
 		size := binary.LittleEndian.Uint32(chunk[4:])
 		offset, err := file.Seek(0, io.SeekCurrent)
 		if err != nil || offset+int64(size) > info.Size() {
-			return 0, errors.New("WAV contains a truncated chunk")
+			return 0, 0, errors.New("WAV contains a truncated chunk")
 		}
 		switch string(chunk[:4]) {
 		case "fmt ":
 			var pcm [16]byte
 			if size < 16 {
-				return 0, errors.New("invalid PCM header")
+				return 0, 0, errors.New("invalid PCM header")
 			}
 			if _, err := io.ReadFull(file, pcm[:]); err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 			validFormat = binary.LittleEndian.Uint16(pcm[:2]) == 1 &&
 				binary.LittleEndian.Uint16(pcm[2:4]) == 1 && binary.LittleEndian.Uint32(pcm[4:8]) == 16000 &&
 				binary.LittleEndian.Uint16(pcm[14:]) == 16
 		case "data":
 			if !validFormat || size < 2 || size%2 != 0 {
-				return 0, errors.New("WAV is empty or has invalid PCM audio")
+				return 0, 0, errors.New("WAV is empty or has invalid PCM audio")
 			}
-			return size / 2, nil
+			return size / 2, offset, nil
 		}
 		if _, err = file.Seek(offset+int64(size)+int64(size%2), io.SeekStart); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 	}
 }

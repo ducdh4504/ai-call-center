@@ -49,8 +49,8 @@ func run() error {
 		}
 	}
 	var provider stt.Provider
-	if c.Provider == "gpustack" && c.BaseURL != "" && c.Path != "" && c.Model != "" && c.Key != "" {
-		client, err := stt.NewGPUStack(c.BaseURL, c.Path, c.Model, c.Key, c.Timeout)
+	if c.Provider == "gpustack" && c.BaseURL != "" && c.Path != "" && c.Key != "" {
+		client, err := stt.NewGPUStack(c.BaseURL, c.Path, c.Key, c.Timeout)
 		if err != nil {
 			return err
 		}
@@ -82,7 +82,8 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	pipe := recording.Pipeline{Store: db, Recordings: recordings, Uploads: uploaded, Normalized: normalized,
-		Provider: provider, MaxSeconds: c.MaxSeconds}
+		Provider: provider, Defaults: storage.JobOptions{Model: c.Model, Language: c.Language,
+			MaxSeconds: c.MaxSeconds, ChunkSeconds: c.ChunkSeconds}}
 	var workers sync.WaitGroup
 	workers.Go(func() { recording.Watch(ctx, recordings, db) })
 	for range c.Workers {
@@ -90,7 +91,7 @@ func run() error {
 	}
 
 	app := &api.Server{Pipeline: pipe, Web: c.Web, ARIURL: c.ARIURL, ARIPassword: c.ARIPassword,
-		AVAHealthURL: c.AVAHealthURL, UploadBytes: c.UploadBytes}
+		AVAHealthURL: c.AVAHealthURL, UploadBytes: c.UploadBytes, Models: c.Models}
 	server := &http.Server{Addr: c.Listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 60 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
 	result := make(chan error, 1)

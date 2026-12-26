@@ -32,7 +32,7 @@ services:
       retries: 4
 
   app:
-    image: ai-call-center-app:0.1.0
+    image: ai-call-center-app:0.2.0
     build: .
     init: true
     restart: unless-stopped
@@ -49,7 +49,11 @@ services:
       STT_MODEL_NAME: ${STT_MODEL_NAME:-}
       STT_API_KEY: ${STT_API_KEY:-}
       STT_TIMEOUT_SECONDS: ${STT_TIMEOUT_SECONDS:-120}
-      STT_MAX_AUDIO_SECONDS: ${STT_MAX_AUDIO_SECONDS:-30}
+      STT_MAX_RECORDING_SECONDS: ${STT_MAX_RECORDING_SECONDS-}
+      STT_MAX_AUDIO_SECONDS: ${STT_MAX_AUDIO_SECONDS-}
+      STT_CHUNK_SECONDS: ${STT_CHUNK_SECONDS-25}
+      STT_ALLOWED_MODELS: ${STT_ALLOWED_MODELS-}
+      STT_LANGUAGE: ${STT_LANGUAGE-auto}
       STT_WORKERS: ${STT_WORKERS:-1}
       UPLOAD_MAX_MIB: ${UPLOAD_MAX_MIB:-20}
     ports:

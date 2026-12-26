@@ -1,6 +1,6 @@
-# AI Call Center v0.1
+# AI Call Center v0.2
 
-A standalone local prototype for two SIP extensions, call recording, and post-call transcription through an existing GPUStack deployment of VieGem-ASR. The Go service uses SQLite, runs FFmpeg jobs, and serves the Svelte dashboard. The core starts with Asterisk and the app. AVA Core has a separate Compose override.
+A standalone local prototype for two SIP extensions, call recording, and post-call transcription through an existing GPUStack deployment. The Go service uses SQLite, normalizes audio with FFmpeg, and transcribes ordered segments with the selected VieGem-ASR or QUAN deployment. The Svelte dashboard shows segment progress, retry actions, timestamp navigation, version history, and TXT and JSON exports. AVA Core has a separate Compose override.
 
 ```mermaid
 flowchart LR
@@ -90,44 +90,74 @@ Update the ignored `.env` with the values from the known-working curl command. E
 | `STT_PROVIDER` | `gpustack` |
 | `STT_BASE_URL` | Existing GPUStack HTTP(S) URL, reachable from the app container |
 | `STT_TRANSCRIBE_PATH` | Exact path from the successful request |
-| `STT_MODEL_NAME` | Exact GPUStack deployment name sent as `model` |
+| `STT_MODEL_NAME` | Default GPUStack model sent as `model` for SIP calls and uploads without a selection |
+| `STT_ALLOWED_MODELS` | Comma-separated allowlist. The implicit list includes `viegem-asr`, `quan-transcribe-1.0`, and the existing default if set |
+| `STT_LANGUAGE` | `auto` by default. Set an empty value to omit the multipart language field |
 | `STT_API_KEY` | Existing GPUStack bearer token |
 | `STT_TIMEOUT_SECONDS` | `120` by default |
-| `STT_MAX_AUDIO_SECONDS` | `30` by default. Change only after verifying the deployed model contract |
+| `STT_MAX_RECORDING_SECONDS` | Maximum total decoded duration. Defaults to `1800` seconds when neither recording limit is set |
+| `STT_MAX_AUDIO_SECONDS` | Legacy total recording limit. Used only when the new recording limit is absent or empty |
+| `STT_CHUNK_SECONDS` | Maximum duration per request. Defaults to `25` seconds. Accepted range is 1–30 seconds |
 | `STT_WORKERS` | `1` by default |
 | `UPLOAD_MAX_MIB` | `20` by default |
 
 ```cmd
-docker compose up -d --wait app
+docker compose up -d --no-deps --build --wait app
 curl.exe --fail http://127.0.0.1:18080/api/system/status
 ```
 
-`CONFIGURED` means the settings are present. An actual upload verifies the endpoint, credentials, model, and response. A previously normalized job in `NOT_CONFIGURED` stays available and can be submitted from Recording Details after configuration. Failed jobs retain the received error and can be retried.
+`CONFIGURED` means the GPUStack connection settings are present. An actual upload verifies the endpoint, credentials, model, and response. In Recording Details, retry a job or a failed segment with its original model. To use another model or intentionally rerun all audio, select **Start new transcription**. The dashboard keeps each result as a separate version.
 
-The app sends HTTP `POST` with `Authorization: Bearer <token>`, `Accept: application/json`, and a multipart body containing text field `model` and binary field `file` with content type `audio/wav` and filename `audio.wav`. The response is expected to be a 2xx JSON object with a string field `text`. An empty returned string is preserved as an empty transcript. The adapter rejects redirects, bounds response size, persists HTTP status and sanitized error details, and applies the configured request timeout. The deployment must accept the minimal non-streaming request.
+Each request sends bearer authentication and multipart fields `model`, `language` (default `auto`), and `file` (`audio/wav`). The expected response is a 2xx JSON object with a string field `text`. Optional provider segment offsets are validated against the submitted chunk and stored separately as `model_timestamps`. An empty returned string is preserved. The adapter bounds responses, rejects redirects, and records sanitized errors. [GPUStack transcription API](https://docs.gpustack.ai/latest/using-models/using-audio-models/).
 
-FFmpeg converts audio to WAV signed 16-bit PCM, 16 kHz, mono. The model card documents mono 16 kHz audio up to 30 seconds. Jobs above the configured duration fail explicitly and preserve the original. The model is licensed **CC BY-NC-SA 4.0** and the model card specifies non-commercial research use. Obtain appropriate rights before any commercial use. [GPUStack transcription API](https://docs.gpustack.ai/latest/using-models/using-audio-models/), [VieGem-ASR model card](https://huggingface.co/5CD-AI/VieGem-ASR).
+FFmpeg normalizes audio to WAV signed 16-bit PCM at 16 kHz mono. The app looks for a quiet cut in the final 1.5 seconds before each chunk limit, falls back to cutting at the exact limit, and preserves every normalized sample. Chunk timestamps are boundaries in the audio. Exact positions are available as 16 kHz sample offsets alongside millisecond values. VieGem-ASR documents audio up to 30 seconds per inference. Its model card specifies non-commercial research use under **CC BY-NC-SA 4.0**. [VieGem-ASR model card](https://huggingface.co/5CD-AI/VieGem-ASR).
+
+Uploads are accepted into the queue after format and size validation. The worker checks the total decoded duration and fails over-limit jobs with an explicit error while preserving the original. Leave existing `.env` settings in place during upgrades. For example, `STT_MAX_AUDIO_SECONDS=300` still yields a five-minute recording limit unless `STT_MAX_RECORDING_SECONDS` is set.
 
 ## Test an independent upload
 
 Upload a short speech sample through **Audio upload test**, or use CMD. Supported extensions are WAV, MP3, FLAC, and Ogg with audio.
 
 ```cmd
-curl.exe --fail -F "file=@C:\path\to\sample.wav" http://127.0.0.1:18080/api/transcriptions/upload
+curl.exe --fail -F "file=@C:\path\to\sample.wav" -F "model=viegem-asr" http://127.0.0.1:18080/api/transcriptions/upload
 set CALL_ID=PASTE_ID_FROM_JSON
+set JOB_ID=PASTE_JOB_ID_FROM_JSON
 curl.exe --fail http://127.0.0.1:18080/api/calls/%CALL_ID%
 curl.exe --fail http://127.0.0.1:18080/api/calls/%CALL_ID%/transcript
 curl.exe --fail -o original.wav "http://127.0.0.1:18080/api/calls/%CALL_ID%/audio?download=1"
 curl.exe --fail -X POST http://127.0.0.1:18080/api/calls/%CALL_ID%/transcribe
+curl.exe --fail -o transcript.txt http://127.0.0.1:18080/api/calls/%CALL_ID%/jobs/%JOB_ID%/export/txt
+curl.exe --fail -o transcript.json http://127.0.0.1:18080/api/calls/%CALL_ID%/jobs/%JOB_ID%/export/json
 ```
 
-The upload and eligible retries return HTTP 202. You can use `GET /api/calls?offset=50` for the next history page. Job states are `PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`, and `NOT_CONFIGURED`.
+### Transcription API
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/transcriptions/settings` | Available models, default model, and effective upload, recording, and chunk limits |
+| `POST /api/transcriptions/upload` | Multipart `file` and optional `model`, in either order. Returns HTTP 202 with the recording `id` and `job_id` |
+| `GET /api/calls/{id}/transcript` | Latest result. Preserves the existing route with additional job and segment fields |
+| `GET /api/calls/{id}/jobs` | Result versions, newest first |
+| `POST /api/calls/{id}/jobs` | Explicit full transcription with JSON `{"model":"quan-transcribe-1.0"}`. An optional `Idempotency-Key` reuses the same request. Returns HTTP 202 |
+| `GET /api/calls/{id}/jobs/{job}` | One version with status, text, duration, model, ordered segments, and persisted progress counts and percentage |
+| `POST /api/calls/{id}/jobs/{job}/retry` | Queue failed segments in the version. Returns HTTP 202 |
+| `POST /api/calls/{id}/jobs/{job}/segments/{index}/retry` | Queue one failed segment by its zero-based index. Returns HTTP 202 |
+| `POST /api/calls/{id}/transcribe` | Compatibility route for retrying the latest failed or unconfigured transcription |
+| `GET /api/calls/{id}/jobs/{job}/export/{format}` | Download `txt` or `json` in segment order. Incomplete results are explicitly marked |
+
+An unlisted model returns HTTP 400. An active job or a retry with nothing eligible returns HTTP 409. The original call history and audio endpoints remain available. Jobs use `PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`, and `NOT_CONFIGURED`. Each segment uses the first four states. Progress is completed segments divided by the required total. If preparation is still running the total is zero. A partial result includes only completed segment text in index order and sets `incomplete: true`.
+
+Timeouts, transient network failures, HTTP 429, and selected 5xx responses receive up to two automatic retries per segment with backoff. The worker honors Retry-After up to ten seconds. Authentication failures and exhausted rate limits defer remaining requests for the job until manual retry. A saved completed segment is skipped during retry and recovery.
+
+### Database upgrade
+
+The app applies SQLite schema version 2 in a transaction on startup. It adds `transcription_jobs` and `transcription_segments` with uniqueness constraints for segment order, request deduplication, and one active job per recording. Existing completed and other terminal v0.1 results become historical versions. Their model and segment timestamps are unavailable when the v0.1 database did not store them. The original `calls` table continues to expose the latest job state and duration. Startup requeues interrupted work, keeping results that were already saved.
 
 ## Recording storage and privacy
 
 Asterisk starts MixMonitor on the answered leg with bridge-only capture. A hangup handler runs StopMixMonitor before atomically publishing the corresponding `.ready` sidecar. The generated ID uses Asterisk’s unique channel ID with a per-start instance prefix. The dialplan passes fixed, authenticated extension identifiers. The app scans the read-only recording volume, deduplicates by call ID in SQLite, and claims transcription jobs atomically. On app restart it requeues interrupted jobs. An interrupted GPUStack request may be submitted again after restart. Keep one app replica per state volume.
 
-The Asterisk volume holds the mixed originals and sidecars. The app volume holds uploaded originals, normalized WAVs, and SQLite metadata and transcripts. Keep access to Docker, `.env`, and any exported data restricted. Record and upload test speech with the participants’ consent and send it only to the approved GPUStack deployment. Retention is manual. Use a lab-specific retention window and remove the original, marker, normalized audio, and corresponding database row together during maintenance. Removing a database row while keeping its marker causes rediscovery. Keep database files, recordings, transcripts, model files, private keys, and credentials out of Git.
+The Asterisk volume holds mixed originals and sidecars. The app volume holds uploaded originals, normalized WAVs and chunk WAVs per job, and SQLite metadata and transcripts. Keep access to Docker, `.env`, and exported data restricted. Record and upload test speech with the participants’ consent and send it only to the approved GPUStack deployment. Retention is manual. Remove the original, marker, per-job audio files, and corresponding database data together during maintenance. Removing a database row while keeping its marker causes rediscovery. Keep database files, recordings, transcripts, model files, private keys, and credentials out of Git.
 
 ## Troubleshooting and limitations
 
@@ -137,13 +167,15 @@ The Asterisk volume holds the mixed originals and sidecars. The app volume holds
 | One-way or silent calls | Verify the Windows address advertised in SDP, the published UDP RTP range, client codecs, and approved firewall policy. Use `docker compose exec -T asterisk asterisk -rx "pjsip show transport transport-udp"`. |
 | No recording row after hangup | Confirm the peer answered, audio crossed the bridge, and `docker compose exec -T asterisk ls -l /recordings` shows both the WAV and its matching marker. Unanswered calls and empty media are skipped. A crash can leave WAV files without completion markers. |
 | GPUStack times out or returns an error | Confirm the container can route to the endpoint and its certificate is trusted. A host-side service on Windows would be reached through `host.docker.internal` from the container. Inspect the recorded error and compare deployment name and path with the successful curl command. |
-| App reports unsupported duration | Record or upload a shorter sample. The prototype handles whole recordings within the verified model limit. |
+| App reports unsupported duration | Compare the decoded duration to the dashboard recording limit. Use a shorter sample or update the total recording limit and start a new job. |
 | AVA is healthy and conversation is not ready | Check the optional engine's liveness, ARI, and AudioSocket status separately. The supplied AVA profile has no conversation pipeline. |
 
 The dashboard is local and has no user authentication. SIP and RTP use plain UDP and are intended for controlled test traffic. Meeting recording privacy, production security, and high-concurrency operation would require a separate qualification. The app supports one instance with bounded workers. The scope is two internal extensions and post-call transcription.
 
 ## AVA and roadmap
 
-See the [optional AVA deployment](infrastructure/ava/README.md) for the pinned image and health checks. Future milestones are GPUStack deployment qualification with human Vietnamese speech, model-limit-aware chunking if needed, a measured AVA utterance integration, and only then a separately configured real-time conversation pipeline.
+Future milestones include transcription quality evaluation with human Vietnamese speech and a separately configured real-time conversation pipeline. [Optional AVA deployment](infrastructure/ava/README.md).
 
-The Asterisk image uses the bundled PJProject and includes both upstream licenses under `/usr/share/doc`. Its build validates the checksum of the [official Asterisk 22.12.0 release](https://github.com/asterisk/asterisk/releases/tag/22.12.0). See the upstream [NAT configuration](https://docs.asterisk.org/Configuration/Channel-Drivers/SIP/Configuring-res_pjsip/Configuring-res_pjsip-to-work-through-NAT/) and [MixMonitor finalization](https://docs.asterisk.org/Asterisk_22_Documentation/API_Documentation/Dialplan_Applications/StopMixMonitor/) documentation for the telephony behavior. Local validation is recorded in the [acceptance matrix](docs/PROTOTYPE_ACCEPTANCE.md).
+The Asterisk image uses the bundled PJProject and includes both upstream licenses under `/usr/share/doc`. Its build validates the checksum of the official release. [Asterisk 22.12.0](https://github.com/asterisk/asterisk/releases/tag/22.12.0).
+
+See the [v0.2 acceptance report](docs/V02_ACCEPTANCE.md) for current results and the [v0.1 acceptance matrix](docs/PROTOTYPE_ACCEPTANCE.md) for the baseline.

@@ -2,13 +2,23 @@
   import { onMount } from 'svelte'
 
   type Call = { id: string; source: 'sip' | 'upload'; caller?: string; callee?: string; started: number; answered?: number; ended?: number; duration_seconds: number; status: string }
-  type Transcript = { status: string; text?: string; error?: string }
+  type Job = { job_id: number; model: string; status: string; legacy: boolean }
+  type Segment = { segment_id: number; index: number; start_ms: number; end_ms: number; status: string; text: string; error?: string; attempts: number }
+  type Progress = { total: number; completed: number; failed: number; pending: number; processing: number; percent: number }
+  type Transcript = Partial<Job> & { status: string; text?: string; error?: string; progress?: Progress; segments?: Segment[]; incomplete?: boolean }
+  type Settings = { models: string[]; default_model: string; max_recording_seconds: number; chunk_seconds: number; upload_max_bytes: number }
   type Service = { state: string; conversation?: string; ari?: string; media?: string }
   type System = { backend: string; stt: string; asterisk: Service; ava: Service }
   let calls = $state<Call[]>([])
   let selected = $state<Call | null>(null)
   let selectedID = $state('')
   let transcript = $state<Transcript | null>(null)
+  const progress = $derived(transcript?.progress)
+  let jobs = $state<Job[]>([])
+  let jobID = $state(0)
+  let settings = $state<Settings | null>(null)
+  let newModel = $state('')
+  let player = $state<HTMLAudioElement>()
   let system = $state<System | null>(null)
   let offset = $state(0)
   let loading = $state(true)
@@ -20,6 +30,7 @@
   let selectionRequest = 0
   let listRequest = 0
   let refreshing = false
+  let submission: { call: string; model: string; key: string } | undefined
 
   const labels: Record<string, string> = {
     HEALTHY: 'Healthy', CONFIGURED: 'Configured', DISABLED: 'Disabled', NOT_CONFIGURED: 'Not configured',
@@ -31,6 +42,15 @@
   const time = (stamp: number) => new Date(stamp * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
   const title = (call: Call) => call.source === 'upload' ? 'Audio upload' : call.caller + ' → ' + call.callee
   const path = (id: string) => '/api/calls/' + encodeURIComponent(id)
+  const jobPath = (id: string, job: number) => path(id) + '/jobs/' + job
+  const timestamp = (ms: number) => {
+    const whole = Math.floor(ms / 1000)
+    const hours = Math.floor(whole / 3600)
+    const minutes = Math.floor(whole / 60) % 60
+    const seconds = whole % 60
+    return [hours || null, minutes, seconds].filter(value => value !== null)
+      .map(value => String(value).padStart(2, '0')).join(':') + '.' + String(ms % 1000).padStart(3, '0')
+  }
 
   async function request<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, { ...init, signal: AbortSignal.timeout(15000) })
@@ -47,22 +67,42 @@
 
   async function refreshSelection(id: string) {
     const version = ++selectionRequest
-    const [record, result] = await Promise.all([
-      request<Call>(path(id)), request<Transcript>(path(id) + '/transcript')
+    const currentJob = jobID
+    const [record, result, versions] = await Promise.all([
+      request<Call>(path(id)),
+      request<Transcript>(currentJob ? jobPath(id, currentJob) : path(id) + '/transcript'),
+      request<Job[]>(path(id) + '/jobs')
     ])
-    if (version === selectionRequest && selectedID === id) {
+    if (version === selectionRequest && selectedID === id && jobID === currentJob) {
       selected = record
       transcript = result
+      jobs = versions
     }
   }
 
   async function select(call: Call) {
     selectedID = call.id
     selected = call
+    jobID = 0
+    jobs = []
+    newModel = settings?.default_model || ''
     transcript = null
     actionError = ''
     try { await refreshSelection(call.id) }
     catch (error) { if (selectedID === call.id) actionError = message(error) }
+  }
+
+  async function switchJob(id: number) {
+    jobID = id
+    transcript = null
+    actionError = ''
+    try { await refreshSelection(selectedID) }
+    catch (failure) { actionError = message(failure) }
+  }
+
+  async function loadSettings() {
+    settings = await request<Settings>('/api/transcriptions/settings')
+    newModel ||= settings.default_model
   }
 
   async function loadCalls() {
@@ -78,6 +118,7 @@
       const results = await Promise.allSettled([
         request<System>('/api/system/status').then(value => { system = value }).catch(error => { system = null; throw error }),
         loadCalls(),
+        settings ? Promise.resolve() : loadSettings(),
         selectedID ? refreshSelection(selectedID) : Promise.resolve()
       ])
       const failure = results.find(result => result.status === 'rejected')
@@ -105,15 +146,38 @@
     finally { uploading = false }
   }
 
-  async function retry(id: string) {
+  async function changeJob(id: string, route: string, init?: RequestInit) {
     retrying = true
     actionError = ''
     try {
-      await request(path(id) + '/transcribe', { method: 'POST' })
-      if (selectedID === id) await refreshSelection(id)
+      const job = await request<{job_id: number}>(route, { method: 'POST', ...init })
+      if (selectedID === id) await switchJob(job.job_id)
       await loadCalls()
     } catch (failure) { if (selectedID === id) actionError = message(failure) }
     finally { retrying = false }
+  }
+
+  function retry(id: string, job?: number, index?: number) {
+    const route = job ? jobPath(id, job) + (index === undefined ? '/retry' : '/segments/' + index + '/retry') : path(id) + '/transcribe'
+    return changeJob(id, route)
+  }
+
+  async function queueVersion(id: string) {
+    if (!submission || submission.call !== id || submission.model !== newModel) {
+      submission = { call: id, model: newModel, key: crypto.randomUUID() }
+    }
+    await changeJob(id, path(id) + '/jobs', {
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submission.key },
+      body: JSON.stringify({ model: newModel })
+    })
+    if (!actionError) submission = undefined
+  }
+
+  async function seek(ms: number) {
+    if (!player) return
+    player.currentTime = ms / 1000
+    try { await player.play() }
+    catch (failure) { actionError = message(failure) }
   }
 
   onMount(() => {
@@ -182,19 +246,84 @@
       {#if selected}
         <div class="detail-body">
           <h3>{title(selected)}</h3>
-          <p class="subtle">{time(selected.started)}</p>
+          <p class="subtle">{time(selected.started)}{selected.duration_seconds ? ' · ' + selected.duration_seconds.toFixed(2) + ' s' : ''}</p>
           {#key selected.id}
-            <audio controls preload="none" src={path(selected.id) + '/audio'} aria-label="Original recording"></audio>
+            <audio bind:this={player} controls preload="metadata" src={path(selected.id) + '/audio'} aria-label="Original recording"></audio>
           {/key}
           <a class="download" href={path(selected.id) + '/audio?download=1'}>Download original</a>
-          <div class="transcript-header"><h3>Transcript</h3><span class="badge" data-state={transcript?.status ?? selected.status}>{label(transcript?.status ?? selected.status)}</span></div>
-          {#if transcript?.status === 'COMPLETED'}
+          {#if settings?.models.length}
+            <div class="job-controls">
+              <label>New job model
+                <select bind:value={newModel}>
+                  <option value="" disabled>Select a model</option>
+                  {#each settings.models as name (name)}<option value={name}>{name}</option>{/each}
+                </select>
+              </label>
+              <button class="secondary" onclick={() => selected && queueVersion(selected.id)}
+                disabled={retrying || !newModel || selected.status === 'PROCESSING' || selected.status === 'PENDING'}>Start new transcription</button>
+            </div>
+          {/if}
+          {#if jobs.length > 1}
+            <label class="result-selector">Transcript version
+              <select value={jobID} onchange={(event) => switchJob(Number(event.currentTarget.value))}>
+                <option value={0}>Latest result</option>
+                {#each jobs as version (version.job_id)}
+                  <option value={version.job_id}>#{version.job_id} · {version.model || 'Model unknown'} · {label(version.status)}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          <div class="transcript-header">
+            <h3>Transcript</h3>
+            <span class="badge" data-state={transcript?.status ?? selected.status}>
+              {transcript?.incomplete && transcript.progress?.completed ? 'Partial' : label(transcript?.status ?? selected.status)}
+            </span>
+          </div>
+          {#if transcript?.job_id}
+            <p class="subtle">Job #{transcript.job_id} · {transcript.model || 'Model unknown'}</p>
+          {/if}
+          {#if progress?.total}
+            <div class="job-progress" aria-live="polite">
+              <p>{progress.completed}/{progress.total} segments completed ({progress.percent}%){progress.failed ? ' · ' + progress.failed + ' failed' : ''}</p>
+              <progress aria-label="Completed segments" value={progress.completed} max={progress.total}></progress>
+            </div>
+          {/if}
+          {#if transcript?.status === 'COMPLETED' || (transcript?.incomplete && transcript.text)}
             <p class="transcript" aria-live="polite">{transcript.text === '' ? 'GPUStack returned an empty transcript.' : transcript.text}</p>
-          {:else if transcript?.error}
+          {/if}
+          {#if transcript?.error}
             <p class="error" aria-live="polite">{transcript.error}</p>
           {/if}
           {#if transcript?.status === 'FAILED' || transcript?.status === 'NOT_CONFIGURED'}
-            <button class="secondary" onclick={() => selected && retry(selected.id)} disabled={retrying}>{retrying ? 'Queuing…' : transcript.status === 'FAILED' ? 'Retry transcription' : 'Transcribe'}</button>
+            <button class="secondary" onclick={() => selected && retry(selected.id, transcript?.job_id)} disabled={retrying}>
+              {retrying ? 'Queuing…' : transcript.progress?.failed ? 'Retry Failed Segments' : 'Retry transcription'}
+            </button>
+          {/if}
+          {#if transcript?.job_id && (transcript.status === 'COMPLETED' || transcript.progress?.completed)}
+            <div class="download-actions">
+              <a href={jobPath(selected.id, transcript.job_id) + '/export/txt'}>Export TXT</a>
+              <a href={jobPath(selected.id, transcript.job_id) + '/export/json'}>Export JSON</a>
+            </div>
+          {/if}
+          {#if transcript?.segments?.length}
+            <h3>Segments</h3>
+            <ol class="segments">
+              {#each transcript.segments as segment (segment.segment_id)}
+                <li>
+                  <div class="segment-heading">
+                    <button class="recording-link" onclick={() => seek(segment.start_ms)} aria-label={'Seek to ' + timestamp(segment.start_ms)}>
+                      {timestamp(segment.start_ms)} – {timestamp(segment.end_ms)}
+                    </button>
+                    <span class="badge" data-state={segment.status}>{label(segment.status)}</span>
+                  </div>
+                  {#if segment.text}<p class="transcript">{segment.text}</p>{/if}
+                  {#if segment.error}<p class="error">{segment.error}</p>{/if}
+                  {#if segment.status === 'FAILED' && transcript.status === 'FAILED'}
+                    <button class="secondary" onclick={() => selected && retry(selected.id, transcript?.job_id, segment.index)} disabled={retrying}>Retry segment {segment.index + 1}</button>
+                  {/if}
+                </li>
+              {/each}
+            </ol>
           {/if}
           {#if actionError}<p role="alert" class="error">{actionError}</p>{/if}
         </div>
@@ -207,10 +336,18 @@
   <section class="panel upload" id="upload" aria-labelledby="upload-title">
     <div>
       <h2 id="upload-title">Audio upload test</h2>
-      <p class="subtle" id="upload-formats">WAV, MP3, FLAC or Ogg. Use a 15–30 second speech sample.</p>
+      <p class="subtle" id="upload-formats">WAV, MP3, FLAC or Ogg.{settings ? ' Maximum ' + timestamp(settings.max_recording_seconds * 1000).replace('.000', '') + ' and ' + settings.upload_max_bytes / 1048576 + ' MiB.' : ''}</p>
     </div>
     <form onsubmit={upload} enctype="multipart/form-data">
       <input type="file" name="file" accept=".wav,.mp3,.flac,.ogg" aria-label="Audio file" aria-describedby="upload-formats" required />
+      {#if settings?.models.length}
+        <label>STT model
+          <select name="model" value={settings.default_model} required>
+            <option value="" disabled>Select a model</option>
+            {#each settings.models as name (name)}<option value={name}>{name}</option>{/each}
+          </select>
+        </label>
+      {/if}
       <button class="primary" type="submit" disabled={uploading}>{uploading ? 'Uploading…' : 'Upload and transcribe'}</button>
     </form>
     {#if uploadError}<p role="alert" class="error">{uploadError}</p>{/if}

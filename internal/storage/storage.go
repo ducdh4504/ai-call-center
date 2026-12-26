@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"regexp"
 
 	_ "modernc.org/sqlite"
@@ -57,9 +56,12 @@ func Open(path string) (*Store, error) {
             transcript TEXT NOT NULL DEFAULT '', extension TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS calls_status_started ON calls(status, started, id);
-        UPDATE calls SET status = 'PENDING' WHERE status = 'PROCESSING';
     `)
 	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = migrate(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -70,7 +72,15 @@ func (s *Store) Close() error                   { return s.db.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *Store) Insert(ctx context.Context, c Call) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO calls
+	return insertCall(ctx, s.db, c)
+}
+
+type executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertCall(ctx context.Context, db executor, c Call) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO calls
         (id,source,caller,callee,started,answered,ended,duration,status,extension)
         VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
 		c.ID, c.Source, c.Caller, c.Callee, c.Started, c.Answered, c.Ended, c.Duration, Pending, c.Extension)
@@ -107,36 +117,4 @@ func (s *Store) List(ctx context.Context, limit, offset int) ([]Call, error) {
 	return calls, rows.Err()
 }
 
-func (s *Store) Claim(ctx context.Context) (Call, error) {
-	return scan(s.db.QueryRowContext(ctx, `UPDATE calls SET status='PROCESSING',error=''
-        WHERE id=(SELECT id FROM calls WHERE status='PENDING' ORDER BY started,id LIMIT 1)
-        RETURNING `+fields))
-}
-
-func (s *Store) Finish(ctx context.Context, id, status, result, detail string, duration float64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE calls SET status=?,transcript=?,error=?,
-        duration=CASE WHEN ?>0 THEN ? ELSE duration END WHERE id=? AND status='PROCESSING'`,
-		status, result, detail, duration, duration, id)
-	return err
-}
-
-var ErrNotRetryable = errors.New("only failed or unconfigured jobs can be retried")
-
-func (s *Store) Retry(ctx context.Context, id string) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE calls SET status='PENDING',error=''
-        WHERE id=? AND status IN ('FAILED','NOT_CONFIGURED')`, id)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("reading retry result: %w", err)
-	}
-	if count == 1 {
-		return nil
-	}
-	if _, err = s.Get(ctx, id); err != nil {
-		return err
-	}
-	return ErrNotRetryable
-}
+var ErrNotRetryable = errors.New("no failed segments or unconfigured job to retry")

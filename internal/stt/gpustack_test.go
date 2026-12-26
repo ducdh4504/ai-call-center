@@ -2,6 +2,7 @@ package stt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,7 +31,7 @@ func TestGPUStackHTTPContract(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
-		if r.FormValue("model") != "test-model" {
+		if r.FormValue("model") != "test-model" || r.FormValue("language") != "auto" {
 			t.Error("missing model")
 		}
 		upload, header, err := r.FormFile("file")
@@ -45,15 +46,15 @@ func TestGPUStackHTTPContract(t *testing.T) {
 			string(data) != "multipart test bytes" {
 			t.Error("wrong multipart audio")
 		}
-		fmt.Fprint(w, `{"text":"HTTP test fixture"}`)
+		fmt.Fprint(w, `{"text":"HTTP test fixture","segments":[{"start":0,"end":0.9,"text":"HTTP test fixture"}]}`)
 	}))
 	defer testDouble.Close()
-	p, err := NewGPUStack(testDouble.URL+"/proxy", "/v1/audio/transcriptions", "test-model", key, time.Second)
+	p, err := NewGPUStack(testDouble.URL+"/proxy", "/v1/audio/transcriptions", key, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := p.Transcribe(context.Background(), file)
-	if err != nil || result.Text != "HTTP test fixture" {
+	result, err := p.Transcribe(context.Background(), file, "test-model", "auto", 1)
+	if err != nil || result.Text != "HTTP test fixture" || len(result.Timestamps) == 0 {
 		t.Fatalf("result=%+v error=%v", result, err)
 	}
 }
@@ -73,21 +74,28 @@ func TestGPUStackRedactsHTTPErrorAndTimesOut(t *testing.T) {
 		fmt.Fprintf(w, `{"error":{"message":"Rejected %s"}}`, key)
 	}))
 	defer testDouble.Close()
-	p, err := NewGPUStack(testDouble.URL, "/auth", "fixture", key, time.Second)
+	p, err := NewGPUStack(testDouble.URL, "/auth", key, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = p.Transcribe(context.Background(), file)
+	_, err = p.Transcribe(context.Background(), file, "fixture", "", 1)
 	if err == nil || !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "[redacted]") ||
 		strings.Contains(err.Error(), key) {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	p, err = NewGPUStack(testDouble.URL, "/slow", "fixture", key, 25*time.Millisecond)
+	var failure *RequestError
+	if !errors.As(err, &failure) || failure.Temporary {
+		t.Fatalf("auth failure retry classification: %v", err)
+	}
+	p, err = NewGPUStack(testDouble.URL, "/slow", key, 25*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = p.Transcribe(context.Background(), file)
+	_, err = p.Transcribe(context.Background(), file, "fixture", "", 1)
 	if err == nil || !strings.Contains(err.Error(), "deadline") {
 		t.Fatalf("expected timeout: %v", err)
+	}
+	if !errors.As(err, &failure) || !failure.Temporary {
+		t.Fatalf("timeout retry classification: %v", err)
 	}
 }
