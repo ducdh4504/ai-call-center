@@ -1,0 +1,36 @@
+services:
+  asterisk:
+    environment:
+      AVA_ENABLED: "1"
+  app:
+    environment:
+      AVA_HEALTH_URL: http://ava:15000
+  ava:
+    profiles: [ava]
+    image: ghcr.io/hkjarral/asterisk-ai-voice-agent-ai-engine:v7.6.3@sha256:85175422fe4396b9d8b1c7b232de3ecf9d7259745b7d8bb45304ed048c91dcbe
+    init: true
+    restart: unless-stopped
+    environment:
+      ASTERISK_HOST: asterisk
+      ASTERISK_ARI_PORT: "8088"
+      ASTERISK_ARI_USERNAME: ava
+      ASTERISK_ARI_PASSWORD: ${ARI_AVA_PASSWORD:-}
+      HEALTH_BIND_HOST: 0.0.0.0
+      HEALTH_BIND_PORT: "15000"
+    volumes:
+      - ./infrastructure/ava/ai-agent.yaml:/app/config/ai-agent.yaml:ro
+      - ava-data:/app/data
+    depends_on:
+      asterisk:
+        condition: service_healthy
+    networks: [lab]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:15000/live', timeout=2).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 4
+      start_period: 15s
+volumes:
+  ava-data:

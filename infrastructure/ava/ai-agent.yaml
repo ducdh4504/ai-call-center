@@ -1,0 +1,15 @@
+asterisk:
+  app_name: asterisk-ai-voice-agent
+audio_transport: audiosocket
+audiosocket:
+  host: 0.0.0.0
+  advertise_host: ava
+  port: 8090
+  format: slin
+default_provider: local
+active_pipeline: null
+providers:
+  local:
+    type: local
+    enabled: false
+pipelines: {}
