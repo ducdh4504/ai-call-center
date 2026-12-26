@@ -72,6 +72,9 @@ func (s *Store) Close() error                   { return s.db.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *Store) Insert(ctx context.Context, c Call) error {
+	if c.Callee == "7000" && c.Source == "sip" {
+		return s.insertAgentRecording(ctx, c)
+	}
 	return insertCall(ctx, s.db, c)
 }
 

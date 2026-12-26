@@ -1,6 +1,6 @@
-# AI Call Center v0.2
+# AI Call Center v0.3
 
-A standalone local prototype for two SIP extensions, call recording, and post-call transcription through an existing GPUStack deployment. The Go service uses SQLite, normalizes audio with FFmpeg, and transcribes ordered segments with the selected VieGem-ASR or QUAN deployment. The Svelte dashboard shows segment progress, retry actions, timestamp navigation, version history, and TXT and JSON exports. AVA Core has a separate Compose override.
+A standalone local prototype for two SIP extensions, call recording, and post-call transcription through GPUStack. The Go service uses SQLite and FFmpeg, and the Svelte dashboard shows segment progress, retries, timestamps, versions, and exports. The optional AVA profile adds a Vietnamese voice agent at extension 7000, with live conversation history and per-turn audio diagnostics.
 
 ```mermaid
 flowchart LR
@@ -168,14 +168,21 @@ The Asterisk volume holds mixed originals and sidecars. The app volume holds upl
 | No recording row after hangup | Confirm the peer answered, audio crossed the bridge, and `docker compose exec -T asterisk ls -l /recordings` shows both the WAV and its matching marker. Unanswered calls and empty media are skipped. A crash can leave WAV files without completion markers. |
 | GPUStack times out or returns an error | Confirm the container can route to the endpoint and its certificate is trusted. A host-side service on Windows would be reached through `host.docker.internal` from the container. Inspect the recorded error and compare deployment name and path with the successful curl command. |
 | App reports unsupported duration | Compare the decoded duration to the dashboard recording limit. Use a shorter sample or update the total recording limit and start a new job. |
-| AVA is healthy and conversation is not ready | Check the optional engine's liveness, ARI, and AudioSocket status separately. The supplied AVA profile has no conversation pipeline. |
+| AVA is healthy and conversation is not ready | Check liveness, ARI, AudioSocket, and the STT, LLM and TTS configuration in the AI Voice Agent panel. A live call validates the providers. |
 
 The dashboard is local and has no user authentication. SIP and RTP use plain UDP and are intended for controlled test traffic. Meeting recording privacy, production security, and high-concurrency operation would require a separate qualification. The app supports one instance with bounded workers. The scope is two internal extensions and post-call transcription.
 
-## AVA and roadmap
+## Vietnamese voice agent
 
-Future milestones include transcription quality evaluation with human Vietnamese speech and a separately configured real-time conversation pipeline. [Optional AVA deployment](infrastructure/ava/README.md).
+Activate the optional profile from Windows CMD, then dial **7000** from either registered extension.
+
+```cmd
+docker compose -f docker-compose.yml -f docker-compose.ava.yml --profile ava up -d --build --wait
+curl.exe --fail http://127.0.0.1:18080/api/agent/status
+```
+
+The voice pipeline uses AVA's AudioSocket bridge, WebRTC speech boundaries, conversational STT, Ornith and Kokoro. SQLite schema v3 adds agent calls, turns, and diagnostic events while preserving existing records. The AI call shares its recording ID with Call History. Live conversation messages have their own view beside the post-call transcript. See [voice agent configuration](docs/AI_VOICE_AGENT.md), [diagnostic events and API](docs/AUDIO_PIPELINE_DIAGNOSTICS.md), and the [member demo guide](docs/MEMBER_DEMO_GUIDE.md).
 
 The Asterisk image uses the bundled PJProject and includes both upstream licenses under `/usr/share/doc`. Its build validates the checksum of the official release. [Asterisk 22.12.0](https://github.com/asterisk/asterisk/releases/tag/22.12.0).
 
-See the [v0.2 acceptance report](docs/V02_ACCEPTANCE.md) for current results and the [v0.1 acceptance matrix](docs/PROTOTYPE_ACCEPTANCE.md) for the baseline.
+See the [v0.3 acceptance report](docs/V03_ACCEPTANCE.md), the [v0.2 acceptance report](docs/V02_ACCEPTANCE.md), and the [v0.1 acceptance matrix](docs/PROTOTYPE_ACCEPTANCE.md).

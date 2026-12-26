@@ -62,7 +62,8 @@ func Discover(ctx context.Context, root *os.Root, db *storage.Store) error {
 }
 
 func valid(m marker) bool {
-	return ((m.Caller == "1001" && m.Callee == "1002") || (m.Caller == "1002" && m.Callee == "1001")) &&
+	return ((m.Caller == "1001" && m.Callee == "1002") || (m.Caller == "1002" && m.Callee == "1001") ||
+		(m.Callee == "7000" && (m.Caller == "1001" || m.Caller == "1002"))) &&
 		m.Started > 0 && m.Started <= m.Answered && m.Answered <= m.Ended
 }
 

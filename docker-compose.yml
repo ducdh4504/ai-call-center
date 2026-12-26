@@ -32,7 +32,7 @@ services:
       retries: 4
 
   app:
-    image: ai-call-center-app:0.2.0
+    image: ai-call-center-app:0.3.0
     build: .
     init: true
     restart: unless-stopped

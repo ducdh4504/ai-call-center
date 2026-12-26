@@ -5,9 +5,11 @@ services:
   app:
     environment:
       AVA_HEALTH_URL: http://ava:15000
+      AVA_EVENT_TOKEN: ${AVA_EVENT_TOKEN:-${ARI_AVA_PASSWORD:-}}
   ava:
     profiles: [ava]
-    image: ghcr.io/hkjarral/asterisk-ai-voice-agent-ai-engine:v7.6.3@sha256:85175422fe4396b9d8b1c7b232de3ecf9d7259745b7d8bb45304ed048c91dcbe
+    image: ai-call-center-ava:7.6.3-v0.3
+    build: ./infrastructure/ava
     init: true
     restart: unless-stopped
     environment:
@@ -17,6 +19,26 @@ services:
       ASTERISK_ARI_PASSWORD: ${ARI_AVA_PASSWORD:-}
       HEALTH_BIND_HOST: 0.0.0.0
       HEALTH_BIND_PORT: "15000"
+      AVA_EVENT_TOKEN: ${AVA_EVENT_TOKEN:-${ARI_AVA_PASSWORD:-}}
+      STT_BASE_URL: ${STT_BASE_URL:-}
+      STT_TRANSCRIBE_PATH: ${STT_TRANSCRIBE_PATH:-/v1/audio/transcriptions}
+      STT_API_KEY: ${STT_API_KEY:-}
+      AVA_STT_MODEL: ${AVA_STT_MODEL:-${STT_MODEL_NAME:-viegem-asr}}
+      AVA_STT_LANGUAGE: ${AVA_STT_LANGUAGE-auto}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_CHAT_PATH: ${LLM_CHAT_PATH:-/v1/chat/completions}
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-ornith-1.5-35b-a3b}
+      TTS_BASE_URL: ${TTS_BASE_URL:-}
+      TTS_SPEECH_PATH: ${TTS_SPEECH_PATH:-/v1/audio/speech}
+      TTS_MODEL_NAME: ${TTS_MODEL_NAME:-kokoro-vietnamese}
+      TTS_RESPONSE_FORMAT: ${TTS_RESPONSE_FORMAT:-wav}
+      AVA_REQUEST_TIMEOUT_SECONDS: ${AVA_REQUEST_TIMEOUT_SECONDS:-20}
+      AVA_VAD_END_MS: ${AVA_VAD_END_MS:-650}
+      AVA_VAD_MIN_MS: ${AVA_VAD_MIN_MS:-200}
+      AVA_MAX_UTTERANCE_MS: ${AVA_MAX_UTTERANCE_MS:-12000}
+      AVA_GREETING: ${AVA_GREETING:-}
+      AVA_SYSTEM_PROMPT: ${AVA_SYSTEM_PROMPT:-}
+      AVA_DEBUG_CALLER: ${AVA_DEBUG_CALLER:-}
     volumes:
       - ./infrastructure/ava/ai-agent.yaml:/app/config/ai-agent.yaml:ro
       - ava-data:/app/data

@@ -31,6 +31,7 @@ type Server struct {
 	Web, ARIURL, ARIPassword, AVAHealthURL string
 	UploadBytes                            int64
 	Models                                 []string
+	AgentToken                             string
 	uploads                                chan struct{}
 }
 
@@ -51,6 +52,7 @@ func (s *Server) Handler() http.Handler {
 	routes.HandleFunc("POST /api/calls/{id}/jobs/{job}/segments/{index}/retry", s.retry)
 	routes.HandleFunc("GET /api/calls/{id}/jobs/{job}/export/{format}", s.export)
 	routes.HandleFunc("GET /api/transcriptions/settings", s.settings)
+	s.agentRoutes(routes)
 	routes.HandleFunc("POST /api/transcriptions/upload", s.upload)
 	routes.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "API route not found") })
 	static := http.FileServer(http.Dir(s.Web))

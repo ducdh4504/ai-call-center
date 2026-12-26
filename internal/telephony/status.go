@@ -9,10 +9,17 @@ import (
 )
 
 type Check struct {
-	State        string `json:"state"`
-	Conversation string `json:"conversation,omitempty"`
-	ARI          string `json:"ari,omitempty"`
-	Media        string `json:"media,omitempty"`
+	State        string                    `json:"state"`
+	Conversation string                    `json:"conversation,omitempty"`
+	ARI          string                    `json:"ari,omitempty"`
+	Media        string                    `json:"media,omitempty"`
+	Live         bool                      `json:"live"`
+	Components   map[string]VoiceComponent `json:"voice_components,omitempty"`
+}
+
+type VoiceComponent struct {
+	Configured bool   `json:"configured"`
+	Model      string `json:"model"`
 }
 
 var statusClient = &http.Client{
@@ -57,23 +64,26 @@ func AVA(ctx context.Context, base string) Check {
 		return Check{State: "DISABLED"}
 	}
 	code, body := get(ctx, base+"/health", "", "")
+	live, _ := get(ctx, base+"/live", "", "")
 	if code == 0 {
-		return Check{State: "UNAVAILABLE"}
+		return Check{State: "UNAVAILABLE", Live: live == http.StatusOK}
 	}
 	var health struct {
-		Status      string `json:"status"`
-		ARI         bool   `json:"ari_connected"`
+		Status      string                    `json:"status"`
+		ARI         bool                      `json:"ari_connected"`
+		Components  map[string]VoiceComponent `json:"voice_components"`
 		AudioSocket struct {
 			Listening bool `json:"listening"`
 		} `json:"audiosocket"`
 	}
-	result := Check{State: "DEGRADED", Conversation: "NOT_READY", ARI: "UNAVAILABLE", Media: "UNAVAILABLE"}
+	result := Check{State: "DEGRADED", Conversation: "NOT_READY", ARI: "UNAVAILABLE", Media: "UNAVAILABLE", Live: live == http.StatusOK}
 	if json.Unmarshal(body, &health) != nil {
 		return result
 	}
 	if health.ARI {
 		result.ARI = "CONNECTED"
 	}
+	result.Components = health.Components
 	if health.AudioSocket.Listening {
 		result.Media = "LISTENING"
 	}

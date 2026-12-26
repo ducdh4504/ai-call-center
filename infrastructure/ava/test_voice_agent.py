@@ -1,0 +1,104 @@
+"""Offline tests. The mock HTTP provider performs no inference."""
+import asyncio
+import io
+import math
+import struct
+import unittest
+from unittest.mock import patch
+import wave
+
+from aiohttp import web
+from src import voice_agent, voice_events
+
+
+class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_reasoning_never_becomes_speech(self):
+        body = {"choices": [{"message": {"content": "Xin chào.", "reasoning_content": "hidden",
+                                         "reasoning": "also hidden"}}]}
+        self.assertEqual(voice_agent.final_content(body), "Xin chào.")
+        for text in ("<think>hidden</think> words", "<analysis>hidden</analysis>", "[analysis] hidden",
+                     "<|channel|>analysis", "[tool] command", "Analysis: hidden\nFinal: Xin chào.", ""):
+            body["choices"][0]["message"]["content"] = text
+            self.assertEqual(voice_agent.final_content(body), "")
+        body["choices"][0]["message"] = {"content": "hello", "tool_calls": [{}]}
+        self.assertEqual(voice_agent.final_content(body), "")
+
+    async def test_wav_converts_to_8k_and_rejects_invalid(self):
+        source = voice_agent.wav_bytes(struct.pack("<h", 900)*24000, 24000)
+        kind, info = voice_agent.source_format(source, "audio/wav", "wav")
+        self.assertEqual(info["source_rate"], 24000)
+        playback = await voice_agent.convert_playback(source, kind)
+        self.assertEqual(len(playback), 16000)
+        with self.assertRaises((ValueError, EOFError, wave.Error)):
+            voice_agent.source_format(source[:-100], "audio/wav", "wav")
+        with wave.open(io.BytesIO(voice_agent.wav_bytes(playback, 8000))) as reader:
+            self.assertEqual(reader.getparams()[:4], (1, 2, 8000, 8000))
+
+    async def test_provider_failure_is_stage_specific_and_does_not_retry(self):
+        count = 0
+
+        async def unavailable(request):
+            nonlocal count
+            count += 1
+            self.assertEqual(await request.json(), {"model": "kokoro-vietnamese", "input": "Xin chào", "response_format": "wav"})
+            return web.json_response({"error": "sensitive output from test double"}, status=503)
+
+        app = web.Application()
+        app.router.add_post("/v1/audio/speech", unavailable)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        base = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        adapter = voice_agent.GPUStackTTS("gpustack_tts", {})
+        with patch.dict("os.environ", {"TTS_BASE_URL": base, "STT_API_KEY": "fixture-token", "TTS_RESPONSE_FORMAT": "wav"}), \
+                patch.object(voice_events, "emit") as emit:
+            await adapter.open_call("fixture", {})
+            try:
+                self.assertEqual([frame async for frame in adapter.synthesize("fixture", "Xin chào", {})], [])
+            finally:
+                await adapter.close_call("fixture")
+            self.assertEqual(count, 1)
+            self.assertEqual(emit.call_args.args, ("fixture", "tts", "failed"))
+            self.assertEqual(emit.call_args.kwargs["http_status"], 503)
+            self.assertNotIn("sensitive", emit.call_args.kwargs["message"])
+
+    async def test_vad_rejects_overlong_audio_without_partial_transcription(self):
+        queue = asyncio.Queue()
+        call_id = "voice-vad-fixture"
+        voice_events.calls[call_id] = voice_events.Call("1001")
+        self.addCleanup(voice_events.calls.pop, call_id, None)
+        audio = struct.pack("<320h", *(int(1500*math.sin(i*0.16)) for i in range(320)))
+        submitted = []
+        notices = []
+
+        async def process(pcm):
+            submitted.append(pcm)
+
+        async def notify():
+            notices.append(True)
+
+        with patch("src.voice_agent.webrtcvad.Vad") as detector, patch.object(voice_events, "emit") as emit, \
+                patch.dict("os.environ", {"AVA_MAX_UTTERANCE_MS": "1000", "AVA_VAD_MIN_MS": "100"}):
+            detector.return_value.is_speech.return_value = True
+            for _ in range(20):
+                queue.put_nowait(bytes(640))
+            for _ in range(60):
+                queue.put_nowait(audio)
+            queue.put_nowait(bytes(640))
+            # Use the media-idle timeout to close this continuous utterance.
+            async def close():
+                await asyncio.sleep(0.3)
+                queue.put_nowait(None)
+            task = asyncio.create_task(close())
+            with patch.dict("os.environ", {"AVA_VAD_END_MS": "200"}):
+                await voice_agent.utterances(queue, process, call_id, notify)
+            await task
+        self.assertEqual(submitted, [])
+        self.assertEqual(notices, [True])
+        self.assertTrue(any(c.args[1:] == ("vad", "started") for c in emit.call_args_list))
+
+
+if __name__ == "__main__":
+    unittest.main()

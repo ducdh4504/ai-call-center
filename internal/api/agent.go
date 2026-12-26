@@ -1,0 +1,187 @@
+package api
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"io"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"ai-call-center/internal/storage"
+	"ai-call-center/internal/telephony"
+)
+
+func (s *Server) agentRoutes(routes *http.ServeMux) {
+	routes.HandleFunc("GET /api/agent/status", func(w http.ResponseWriter, r *http.Request) {
+		jsonResponse(w, 200, telephony.AVA(r.Context(), s.AVAHealthURL))
+	})
+	routes.HandleFunc("GET /api/agent/calls", s.agentCalls)
+	routes.HandleFunc("GET /api/agent/calls/{id}", s.agentDetails)
+	routes.HandleFunc("GET /api/agent/calls/{id}/turns", s.agentTurns)
+	routes.HandleFunc("GET /api/agent/calls/{id}/diagnostics", s.agentDiagnostics)
+	routes.HandleFunc("POST /api/agent/events", s.agentIngest)
+}
+
+func (s *Server) agentCalls(w http.ResponseWriter, r *http.Request) {
+	items, err := s.Pipeline.Store.AgentCalls(r.Context())
+	if err != nil {
+		databaseError(w, err)
+		return
+	}
+	jsonResponse(w, 200, items)
+}
+
+func (s *Server) agentCall(w http.ResponseWriter, r *http.Request) (storage.AgentCall, bool) {
+	id := r.PathValue("id")
+	if !storage.ValidID(id) {
+		fail(w, 400, "invalid call ID")
+		return storage.AgentCall{}, false
+	}
+	call, err := s.Pipeline.Store.AgentCall(r.Context(), id)
+	if err != nil {
+		databaseError(w, err)
+		return call, false
+	}
+	return call, true
+}
+
+func (s *Server) agentDetails(w http.ResponseWriter, r *http.Request) {
+	if call, ok := s.agentCall(w, r); ok {
+		jsonResponse(w, 200, call)
+	}
+}
+
+func (s *Server) agentTurns(w http.ResponseWriter, r *http.Request) {
+	call, ok := s.agentCall(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.Pipeline.Store.AgentTurns(r.Context(), call.ID)
+	if err != nil {
+		databaseError(w, err)
+		return
+	}
+	jsonResponse(w, 200, items)
+}
+
+func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
+	call, ok := s.agentCall(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.Pipeline.Store.AgentEvents(r.Context(), call.ID, 0)
+	if err != nil {
+		databaseError(w, err)
+		return
+	}
+	type turnSummary struct {
+		Turn       int                `json:"turn"`
+		StagesMS   map[string]float64 `json:"stages_ms"`
+		ResponseMS *float64           `json:"speech_end_to_audio_socket_ms,omitempty"`
+		Failure    string             `json:"failure_stage,omitempty"`
+		Error      string             `json:"error,omitempty"`
+	}
+	indices := map[int]int{}
+	summary := []turnSummary{}
+	for _, event := range items {
+		i, found := indices[event.Turn]
+		if !found {
+			i = len(summary)
+			indices[event.Turn] = i
+			summary = append(summary, turnSummary{Turn: event.Turn, StagesMS: make(map[string]float64)})
+		}
+		entry := &summary[i]
+		if event.Elapsed != nil {
+			if event.Stage == "playback" && event.Status == "started" {
+				entry.ResponseMS = event.Elapsed
+			} else {
+				entry.StagesMS[event.Stage] = *event.Elapsed
+			}
+		}
+		if event.Status == "failed" || event.Status == "empty" || event.Status == "rejected" || event.Status == "disconnected" {
+			entry.Failure, entry.Error = event.Stage, event.Error
+			if entry.Error == "" {
+				entry.Error = event.Code
+			}
+		}
+	}
+	jsonResponse(w, 200, map[string]any{"timeline": items, "turns": summary,
+		"handset_audible_timestamp": "UNAVAILABLE"})
+}
+
+var eventCode = regexp.MustCompile("^[a-zA-Z0-9_-]{0,64}$")
+var stages = []string{"session", "media", "vad", "normalization", "stt", "llm", "tts", "conversion", "playback", "artifact", "ari"}
+var eventStatuses = []string{"started", "received", "observed", "ended", "disconnected", "interrupted", "completed", "failed", "empty", "rejected", "limited", "saved"}
+
+func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
+	provided, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || len(s.AgentToken) < 16 || subtle.ConstantTimeCompare([]byte(s.AgentToken), []byte(provided)) != 1 {
+		fail(w, http.StatusUnauthorized, "diagnostic ingestion is restricted")
+		return
+	}
+	var event storage.AgentEvent
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&event) != nil || decoder.Decode(new(any)) != io.EOF || !validAgentEvent(event) {
+		fail(w, 400, "invalid diagnostic event")
+		return
+	}
+	var metrics map[string]json.RawMessage
+	if json.Unmarshal(event.Metrics, &metrics) != nil || metrics == nil {
+		fail(w, 400, "invalid diagnostic metrics")
+		return
+	}
+	var model, customer, assistant string
+	_ = json.Unmarshal(metrics["model"], &model)
+	_ = json.Unmarshal(metrics["customer"], &customer)
+	_ = json.Unmarshal(metrics["assistant"], &assistant)
+	delete(metrics, "customer")
+	delete(metrics, "assistant")
+	turn := storage.AgentTurn{}
+	if event.Stage == "stt" && event.Status == "completed" {
+		turn.Customer, turn.CustomerAt, turn.STT = customer, event.At, model
+	}
+	if event.Stage == "llm" && event.Status == "completed" {
+		turn.Assistant, turn.AssistantAt, turn.LLM = assistant, event.At, model
+	}
+	if event.Stage == "tts" && event.Status == "completed" {
+		turn.TTS = model
+	}
+	if event.Stage == "conversion" && event.Status == "completed" && event.Turn == 0 {
+		turn.Assistant, turn.AssistantAt = assistant, event.At
+	}
+
+	safe := make(map[string]json.RawMessage)
+	for _, key := range []string{"model", "http_status", "text_available", "context_messages", "transport", "codec", "sample_rate", "channels", "bytes", "duration_ms", "peak_frame_rms",
+		"silence_timeout_ms", "reason", "voiced_ms", "limit_ms", "source", "target", "input_duration_ms", "output_duration_ms", "samples",
+		"media_type", "format", "source_rate", "source_channels", "source_bits", "source_duration_ms", "sent_samples", "clock", "artifact"} {
+		if raw := metrics[key]; len(raw) > 0 && len(raw) < 256 && raw[0] != '{' && raw[0] != '[' {
+			safe[key] = raw
+		}
+	}
+	if len(model) > 128 || len(customer) > 8000 || len(assistant) > 2000 ||
+		strings.Contains(customer, s.AgentToken) || strings.Contains(assistant, s.AgentToken) || strings.Contains(event.Error, s.AgentToken) {
+		fail(w, 400, "invalid diagnostic text")
+		return
+	}
+	event.Metrics, _ = json.Marshal(safe)
+	if strings.Contains(string(event.Metrics), s.AgentToken) {
+		fail(w, 400, "invalid diagnostic metrics")
+		return
+	}
+	if err := s.Pipeline.Store.AddAgentEvent(r.Context(), event, turn); err != nil {
+		databaseError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func validAgentEvent(e storage.AgentEvent) bool {
+	return storage.ValidID(e.ID) && storage.ValidID(e.CallID) && (e.Caller == "1001" || e.Caller == "1002") &&
+		e.Turn >= 0 && e.Turn <= 10000 && slices.Contains(stages, e.Stage) && slices.Contains(eventStatuses, e.Status) &&
+		e.At > 0 && e.At <= time.Now().Add(time.Minute).UnixMilli() && eventCode.MatchString(e.Code) && len(e.Error) <= 300 &&
+		(e.Elapsed == nil || (*e.Elapsed >= 0 && *e.Elapsed <= 600000))
+}

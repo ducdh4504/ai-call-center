@@ -6,10 +6,32 @@ audiosocket:
   advertise_host: ava
   port: 8090
   format: slin
-default_provider: local
-active_pipeline: null
-providers:
-  local:
-    type: local
-    enabled: false
-pipelines: {}
+default_provider: gpustack_voice
+active_pipeline: gpustack_voice
+downstream_mode: stream
+providers: {}
+tools: {}
+no_input:
+  enabled: false
+barge_in:
+  enabled: false
+  pipeline_talk_detect_enabled: false
+  provider_fallback_enabled: false
+llm:
+  initial_greeting: "Xin chào, tôi là trợ lý AI. Tôi có thể hỗ trợ gì cho bạn?"
+  prompt: "Bạn là trợ lý AI. Trả lời lịch sự bằng tiếng Việt trong một hoặc hai câu ngắn. Dựa vào các lượt trò chuyện trước và hỏi lại khi chưa rõ. Không tự đặt học phí, giờ mở cửa, thông tin khách hàng hoặc chính sách. Không tuyên bố sử dụng công cụ hay dữ liệu mà bạn không có."
+pipelines:
+  gpustack_voice:
+    stt: gpustack_stt
+    llm: gpustack_llm
+    tts: gpustack_tts
+    options:
+      stt:
+        streaming: false
+      llm:
+        aggregation_min_words: 1
+        aggregation_min_chars: 1
+      tts:
+        format:
+          encoding: slin
+          sample_rate: 8000

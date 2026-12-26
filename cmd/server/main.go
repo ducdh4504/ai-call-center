@@ -91,7 +91,8 @@ func run() error {
 	}
 
 	app := &api.Server{Pipeline: pipe, Web: c.Web, ARIURL: c.ARIURL, ARIPassword: c.ARIPassword,
-		AVAHealthURL: c.AVAHealthURL, UploadBytes: c.UploadBytes, Models: c.Models}
+		AVAHealthURL: c.AVAHealthURL, UploadBytes: c.UploadBytes, Models: c.Models,
+		AgentToken: os.Getenv("AVA_EVENT_TOKEN")}
 	server := &http.Server{Addr: c.Listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 60 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
 	result := make(chan error, 1)

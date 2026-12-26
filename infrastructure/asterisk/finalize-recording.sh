@@ -2,7 +2,7 @@
 set -eu
 [ "$#" -eq 6 ] || exit 1
 case "$1" in ''|*[!a-zA-Z0-9.-]*|.*) exit 1;; esac
-case "$2:$3" in 1001:1002|1002:1001) ;; *) exit 1;; esac
+case "$2:$3" in 1001:1002|1002:1001|1001:7000|1002:7000) ;; *) exit 1;; esac
 for stamp in "$4" "$5" "$6"; do
     case "$stamp" in ''|*[!0-9]*) exit 1;; esac
 done

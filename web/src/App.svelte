@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import VoiceAgent from './VoiceAgent.svelte'
 
   type Call = { id: string; source: 'sip' | 'upload'; caller?: string; callee?: string; started: number; answered?: number; ended?: number; duration_seconds: number; status: string }
   type Job = { job_id: number; model: string; status: string; legacy: boolean }
@@ -352,4 +353,5 @@
     </form>
     {#if uploadError}<p role="alert" class="error">{uploadError}</p>{/if}
   </section>
+  <VoiceAgent />
 </main>
