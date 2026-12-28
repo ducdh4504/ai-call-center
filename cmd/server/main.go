@@ -10,10 +10,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"ai-call-center/internal/aau"
 	"ai-call-center/internal/api"
 	"ai-call-center/internal/config"
 	"ai-call-center/internal/demo"
@@ -83,6 +85,11 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	aauConfig, err := aau.LoadConfig()
+	if err != nil {
+		return err
+	}
+	gateway := aau.New(aauConfig)
 	value := func(key, fallback string) string {
 		if current := os.Getenv(key); current != "" {
 			return current
@@ -107,6 +114,7 @@ func run() error {
 		Provider: provider, Defaults: storage.JobOptions{Model: c.Model, Language: c.Language,
 			MaxSeconds: c.MaxSeconds, ChunkSeconds: c.ChunkSeconds}}
 	var workers sync.WaitGroup
+	workers.Go(func() { gateway.Run(ctx) })
 	workers.Go(func() { recording.Watch(ctx, recordings, db) })
 	for range c.Workers {
 		workers.Go(func() { pipe.Run(ctx) })
@@ -114,7 +122,9 @@ func run() error {
 
 	app := &api.Server{Pipeline: pipe, Web: c.Web, ARIURL: c.ARIURL, ARIPassword: c.ARIPassword,
 		AVAHealthURL: c.AVAHealthURL, UploadBytes: c.UploadBytes, Models: c.Models,
-		AgentToken: os.Getenv("AVA_EVENT_TOKEN"), Lab: lab, SIPDisplayPort: value("DEMO_SIP_DISPLAY_PORT", "15060")}
+		AgentToken: os.Getenv("AVA_EVENT_TOKEN"), Lab: lab, AAU: gateway,
+		FeedbackEnabled: strings.EqualFold(os.Getenv("OPS_LOCAL_FEEDBACK_ENABLED"), "true"),
+		SIPDisplayHost:  value("SIP_ADVERTISE_IP", "127.0.0.1"), SIPDisplayPort: value("DEMO_SIP_DISPLAY_PORT", "15060")}
 	server := &http.Server{Addr: c.Listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 60 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
 	result := make(chan error, 1)

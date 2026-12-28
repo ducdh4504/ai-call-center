@@ -211,5 +211,14 @@ func scanAgentEvent(row scanner) (AgentEvent, error) {
 		e.Elapsed = &elapsed.Float64
 	}
 	e.Metrics = json.RawMessage(metrics)
+	if e.Stage == "mcp_answer" || e.Stage == "mcp_fallback" {
+		// Pre-stabilization events asserted verification after receiving any content.
+		// Retain the stored event, but do not expose that legacy claim as verification.
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(e.Metrics, &fields) == nil && fields["verified"] != nil {
+			delete(fields, "verified")
+			e.Metrics, _ = json.Marshal(fields)
+		}
+	}
 	return e, err
 }

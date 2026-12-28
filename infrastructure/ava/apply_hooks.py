@@ -101,7 +101,7 @@ replace("engine.py", [
      '                                logger.error("Pipeline streaming playback failed; falling back to file playback", call_id=call_id, exc_info=True)'),
     ('            # Final pass: ensure greeting can safely reference template variables.',
      '            if pipeline.tts_key == "gpustack_tts":\n'
-     '                greeting = os.getenv("AVA_GREETING") or greeting\n'
+     '                greeting = os.getenv("AVA_GREETING") or (voice_agent.consultation.GREETING if voice_agent.consultation.enabled() else greeting)\n'
      '            # Final pass: ensure greeting can safely reference template variables.'),
     ('                "status": "healthy" if is_ready else "degraded",',
      '                "status": "healthy" if is_ready else "degraded",\n'

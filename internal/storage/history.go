@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"ai-call-center/internal/telephony"
 )
 
 type HistoryFilter struct {
@@ -66,10 +68,13 @@ func conditions(f HistoryFilter, alias, stamp, callee string, agent bool) (strin
 		if agent {
 			parts = append(parts, "0")
 		} else {
-			parts = append(parts, "c.source='sip' AND c.caller IN ('1001','1002') AND c.callee IN ('1001','1002')")
+			parts = append(parts, "c.source='sip'")
+			add("c.caller", " GLOB ", telephony.HumanExtensionGlob)
+			add("c.callee", " GLOB ", telephony.HumanExtensionGlob)
 		}
 	case "ai":
-		parts = append(parts, alias+".caller IN ('1001','1002') AND "+callee+"='7000'")
+		add(alias+".caller", " GLOB ", telephony.HumanExtensionGlob)
+		add(callee, "=", "7000")
 	case "upload":
 		if agent {
 			parts = append(parts, "0")

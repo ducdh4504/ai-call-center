@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { emptyFilters, type Filters } from './lab-api'
+  import { emptyFilters, humanExtensions, type Filters } from './lab-api'
   let { apply, agent = false, models = [] }: { apply: (filters: Filters) => void; agent?: boolean; models?: string[] } = $props()
   let current = $state(emptyFilters())
 </script>
@@ -22,13 +22,13 @@
   </label>
   <label>Caller
     <select bind:value={current.caller}><option value="">All</option>
-      {#each ['1001','1002','9101','9102'] as ext (ext)}<option value={ext}>{ext}</option>{/each}
+      {#each [...humanExtensions, '9101', '9102'] as ext (ext)}<option value={ext}>{ext}</option>{/each}
     </select>
   </label>
   {#if !agent}
     <label>Callee
       <select bind:value={current.callee}><option value="">All</option>
-        {#each ['1001','1002','7000','9101','9102'] as ext (ext)}<option value={ext}>{ext}</option>{/each}
+        {#each [...humanExtensions, '7000', '9101', '9102'] as ext (ext)}<option value={ext}>{ext}</option>{/each}
       </select>
     </label>
   {/if}

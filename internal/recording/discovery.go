@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ai-call-center/internal/storage"
+	"ai-call-center/internal/telephony"
 )
 
 type marker struct {
@@ -62,8 +63,8 @@ func Discover(ctx context.Context, root *os.Root, db *storage.Store) error {
 }
 
 func valid(m marker) bool {
-	return ((m.Caller == "1001" && m.Callee == "1002") || (m.Caller == "1002" && m.Callee == "1001") ||
-		(m.Callee == "7000" && (m.Caller == "1001" || m.Caller == "1002" || m.Caller == "9101")) ||
+	return ((telephony.IsHumanExtension(m.Caller) && telephony.IsHumanExtension(m.Callee) && m.Caller != m.Callee) ||
+		(m.Callee == "7000" && telephony.IsAgentCaller(m.Caller)) ||
 		(m.Caller == "9101" && m.Callee == "9102")) &&
 		m.Started > 0 && m.Started <= m.Answered && m.Answered <= m.Ended
 }

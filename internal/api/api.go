@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-call-center/internal/aau"
 	"ai-call-center/internal/audio"
 	"ai-call-center/internal/demo"
 	"ai-call-center/internal/recording"
@@ -34,7 +35,9 @@ type Server struct {
 	Models                                 []string
 	AgentToken                             string
 	Lab                                    *demo.Runner
-	SIPDisplayPort                         string
+	SIPDisplayHost, SIPDisplayPort         string
+	AAU                                    *aau.Gateway
+	FeedbackEnabled                        bool
 	providerSlot                           chan struct{}
 	uploads                                chan struct{}
 }
@@ -60,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 	routes.HandleFunc("GET /api/transcriptions/settings", s.settings)
 	s.agentRoutes(routes)
 	s.labRoutes(routes)
+	s.consultationRoutes(routes)
 	routes.HandleFunc("POST /api/transcriptions/upload", s.upload)
 	routes.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "API route not found") })
 	static := http.FileServer(http.Dir(s.Web))

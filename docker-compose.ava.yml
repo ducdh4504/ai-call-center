@@ -8,7 +8,7 @@ services:
       AVA_EVENT_TOKEN: ${AVA_EVENT_TOKEN:-${ARI_AVA_PASSWORD:-}}
   ava:
     profiles: [ava]
-    image: ai-call-center-ava:7.6.3-v0.3
+    image: ai-call-center-ava:7.6.3-v0.4.0
     build: ./infrastructure/ava
     init: true
     restart: unless-stopped
@@ -23,6 +23,8 @@ services:
       STT_BASE_URL: ${STT_BASE_URL:-}
       STT_TRANSCRIBE_PATH: ${STT_TRANSCRIBE_PATH:-/v1/audio/transcriptions}
       STT_API_KEY: ${STT_API_KEY:-}
+      AAU_MCP_ENABLED: ${AAU_MCP_ENABLED:-false}
+      AAU_MCP_TURN_SECONDS: ${AAU_MCP_TURN_SECONDS:-22}
       AVA_STT_MODEL: ${AVA_STT_MODEL:-${STT_MODEL_NAME:-viegem-asr}}
       AVA_STT_LANGUAGE: ${AVA_STT_LANGUAGE-auto}
       LLM_BASE_URL: ${LLM_BASE_URL:-}

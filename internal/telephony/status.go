@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -44,11 +45,11 @@ func Endpoints(ctx context.Context, address, password string) []Endpoint {
 		return result
 	}
 	for _, e := range endpoints {
-		switch e.Resource {
-		case "1001", "1002", "9101", "9102":
+		if IsHumanExtension(e.Resource) || IsDemoExtension(e.Resource) {
 			result = append(result, Endpoint{e.Resource, e.State})
 		}
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Extension < result[j].Extension })
 	return result
 }
 

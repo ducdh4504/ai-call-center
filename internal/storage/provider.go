@@ -40,6 +40,13 @@ func (s *Store) LastProviderTest(ctx context.Context, role, model string) (Provi
 		FROM provider_tests WHERE role=? AND model=? ORDER BY id DESC LIMIT 1`, role, model).Scan(&t.ID, &t.Started, &t.Elapsed, &t.HTTPStatus, &t.Status, &t.Error, &t.Output, &t.MediaType)
 	return t, err
 }
+
+func (s *Store) LastProviderVerification(ctx context.Context, role, model string) (int64, error) {
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(started_ms),0)
+		FROM provider_tests WHERE role=? AND model=? AND status='VERIFIED'`, role, model).Scan(&at)
+	return at, err
+}
 func (s *Store) ProviderAudio(ctx context.Context, id int64) ([]byte, string, error) {
 	var data []byte
 	var media string

@@ -124,7 +124,7 @@
       <ul class="contacts">
         {#each status?.contacts ?? [] as contact (contact.extension)}<li>{contact.extension} · {contact.state}</li>{/each}
       </ul>
-      <details><summary>MicroSIP setup</summary><p>Use UDP at {status?.sip_host ?? '127.0.0.1'}:{status?.sip_port ?? '15060'}. Use 1001 or 1002 as the username and its existing local password. Allow PCMU or PCMA.</p></details>
+      <details><summary>MicroSIP setup</summary><p>Use UDP at {status?.sip_host ?? '127.0.0.1'}:{status?.sip_port ?? '15060'}. Use your assigned extension (1001–1008) as the username and its local password. Allow PCMU or PCMA.</p></details>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
   </section>

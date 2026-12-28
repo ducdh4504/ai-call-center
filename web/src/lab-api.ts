@@ -1,5 +1,6 @@
 export type Page<T> = { items: T[]; page: number; page_size: number; total: number; total_pages: number; first: number; last: number }
 export type Filters = { q: string; type: string; status: string; caller: string; callee: string; model: string; from: string; to: string }
+export const humanExtensions = Array.from({ length: 8 }, (_, i) => String(1001 + i))
 export const emptyFilters = (): Filters => ({ q: '', type: '', status: '', caller: '', callee: '', model: '', from: '', to: '' })
 export function query(page: number, size: number, values: object = {}) {
   const q = new URLSearchParams({ page: String(page), page_size: String(size) })

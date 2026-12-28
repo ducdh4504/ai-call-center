@@ -23,3 +23,20 @@ func TestHistoryPageValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryHumanExtensionFilters(t *testing.T) {
+	for n := 1001; n <= 1008; n++ {
+		extension := strconv.Itoa(n)
+		if _, err := parseHistory(url.Values{"caller": {extension}, "callee": {extension}}); err != nil {
+			t.Fatalf("rejected %s: %v", extension, err)
+		}
+	}
+	for _, extension := range []string{"1000", "1009", "10010", "1008*"} {
+		if _, err := parseHistory(url.Values{"caller": {extension}}); err == nil {
+			t.Fatalf("accepted caller %s", extension)
+		}
+		if _, err := parseHistory(url.Values{"callee": {extension}}); err == nil {
+			t.Fatalf("accepted callee %s", extension)
+		}
+	}
+}

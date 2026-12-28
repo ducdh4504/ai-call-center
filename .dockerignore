@@ -5,3 +5,8 @@ data
 web/node_modules
 web/dist
 bin
+**/*.sqlite*
+**/*.wav
+**/*.mp3
+**/*.flac
+**/*.ogg

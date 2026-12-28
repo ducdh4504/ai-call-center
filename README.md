@@ -1,6 +1,6 @@
-# AI Call Center v0.3.1
+# AI Call Center v0.4.0
 
-A standalone local prototype for two SIP extensions, call recording, and post-call transcription through GPUStack. The Go service uses SQLite and FFmpeg, and the Svelte dashboard shows segment progress, retries, timestamps, versions, and exports. The optional AVA profile adds a Vietnamese voice agent at extension 7000, with live conversation history and per-turn audio diagnostics.
+A standalone local prototype for eight human SIP extensions, call recording, and post-call transcription through GPUStack. The Go service uses SQLite and FFmpeg, and the Svelte dashboard shows segment progress, retries, timestamps, versions, and exports. The optional AVA profile adds a Vietnamese voice agent at extension 7000, with live conversation history and per-turn audio diagnostics.
 
 Use **Overview** for service and model status, **Call History** for filters and recordings, **Audio Studio** for uploads, **AI Voice Agent** for conversation history, **Demo Lab** for synthetic SIP/RTP calls, **Diagnostics** for measured turn timings and paginated events, and **Settings** for explicit provider checks.
 
@@ -12,10 +12,11 @@ start "" "http://127.0.0.1:18080/#demo"
 
 The lab uses isolated SIP identities 9101 and 9102 and allows one active run. See the [Demo Lab guide](docs/DEMO_LAB.md), [performance benchmark](docs/PERFORMANCE_BENCHMARK.md) and [acceptance results](docs/V031_ACCEPTANCE.md).
 
+Optional AAU consultation mode uses the approved read-only knowledge catalog through the Go MCP gateway. See [configuration and Windows CMD commands](docs/MCP_CONFIGURATION.md), [architecture](docs/MCP_ARCHITECTURE.md), and [v0.4.0 acceptance](docs/MCP_V040_ACCEPTANCE.md).
+
 ```mermaid
 flowchart LR
-    P[Extension 1001] <-->|SIP / RTP| A[Asterisk 22]
-    Q[Extension 1002] <-->|SIP / RTP| A
+    P[Human extensions 1001–1008] <-->|SIP / RTP| A[Asterisk 22]
     A -->|MixMonitor WAV + ready marker| R[(Recording volume)]
     R -->|Read-only| G[Go app and job workers]
     U[Svelte dashboard] <-->|HTTP and audio upload| G
@@ -65,9 +66,9 @@ curl.exe --fail http://127.0.0.1:18080/api/health
 start "" http://127.0.0.1:18080/
 ```
 
-The first build downloads base images and dependencies and compiles Asterisk with two build jobs. The setup script generates four independent random passwords in the ignored `.env` and preserves an existing file. Open `.env` locally for the two SIP passwords. Use `docker compose config --quiet` for validation because full Compose output contains credentials.
+The first build downloads base images and dependencies and compiles Asterisk with two build jobs. On a fresh setup, the setup script generates independent SIP and ARI passwords in the ignored `.env`. On upgrades, it fills missing passwords for 1003–1008 and preserves existing secrets and LAN settings. Read credentials privately from the local file. Use `docker compose config --quiet` for validation because full Compose output contains credentials.
 
-The dashboard binds to Windows loopback port 18080. SIP uses UDP 15060 and RTP uses UDP 18000–18019, also bound to Windows loopback. ARI has no host port. For conflicts, set `APP_PORT`, `SIP_PORT`, and an even-start/odd-end RTP range in `.env`. For Compose subnet conflicts, choose a free `LAB_SUBNET` and an `ASTERISK_IP` within it. Set a unique `COMPOSE_PROJECT_NAME` for a separate instance. Stop the current project before changing its project name or network subnet.
+The dashboard binds to Windows loopback port 18080. The default SIP and RTP bindings are loopback UDP 15060 and 18000–18019. Existing LAN deployments retain the explicitly configured host address. ARI has no host port. For conflicts, set `APP_PORT`, `SIP_PORT`, and an even-start/odd-end RTP range in `.env`. For Compose subnet conflicts, choose a free `LAB_SUBNET` and an `ASTERISK_IP` within it. Set a unique `COMPOSE_PROJECT_NAME` for a separate instance. Stop the current project before changing its project name or network subnet.
 
 ```cmd
 docker compose logs --tail 60 asterisk app
@@ -80,16 +81,16 @@ docker compose stop
 
 Use two running clients, such as MicroSIP and another softphone, or two independent softphone instances with separate local SIP and media ports. In MicroSIP select **Add Account**, then enter the following for each account.
 
-| Field | Extension 1001 | Extension 1002 |
-| --- | --- | --- |
-| SIP server and domain | `127.0.0.1:15060` | `127.0.0.1:15060` |
-| Username and login | `1001` | `1002` |
-| Password | `SIP_1001_PASSWORD` | `SIP_1002_PASSWORD` |
-| Transport | UDP | UDP |
-| Proxy, STUN and ICE | Leave unset or disabled | Leave unset or disabled |
-| Audio codec | PCMU or PCMA | PCMU or PCMA |
+| Field | Value |
+| --- | --- |
+| SIP server and domain | Configured Windows host address and `SIP_PORT` |
+| Username and login | Assigned extension `1001`–`1008` |
+| Password | Matching local `SIP_<extension>_PASSWORD` |
+| Transport | UDP |
+| Proxy, STUN and ICE | Leave unset or disabled |
+| Audio codec | PCMU or PCMA |
 
-Use headphones or mute loudspeakers to avoid feedback on a shared Windows machine. Verify registration with `docker compose exec -T asterisk asterisk -rx "pjsip show contacts"`. Dial **1002** from **1001**, answer, and speak on both sides for roughly 15–25 seconds. Hang up, then open the new row in the dashboard and play the original. Repeat in the opposite direction. The application polls for finalized calls every two seconds.
+Use headphones or mute loudspeakers to avoid feedback on a shared Windows machine. Verify registration with `docker compose exec -T asterisk asterisk -rx "pjsip show contacts"`. Dial another assigned extension, answer, and speak on both sides for roughly 15–25 seconds. Hang up, then open the new row in the dashboard and play the original. Repeat in the opposite direction. Human accounts can also dial **7000** with the AVA profile active. **9101** and **9102** are private Demo Lab endpoints. [LAN deployment and member test steps](docs/MEMBER_DEMO_GUIDE.md)
 
 Asterisk anchors media with `direct_media=no`. It publishes the configured Windows address in SIP/SDP and uses symmetric RTP and contact rewriting for Docker Desktop’s port forwarding. If local testing is explicitly approved from a second LAN device, set both `SIP_BIND_IP` and `SIP_ADVERTISE_IP` to the Windows host’s specific LAN IPv4 address, recreate Asterisk with `docker compose up -d --force-recreate asterisk`, and use that address with the configured SIP port on both phones. Use existing authorized firewall rules. Leave the dashboard on Windows loopback.
 

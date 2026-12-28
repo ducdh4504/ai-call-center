@@ -2,6 +2,8 @@
   import { onMount, untrack } from 'svelte'
   import Pagination from './Pagination.svelte'
   import HistoryFilters from './HistoryFilters.svelte'
+  import ConsultationPanel from './ConsultationPanel.svelte'
+  import type { ComponentProps } from 'svelte'
   import { api, emptyFilters, query, type Filters, type Page } from './lab-api'
   let { target = '', mode = 'agent', models = [] }: {target?: string; mode?: string; models?: string[]} = $props()
 
@@ -10,7 +12,7 @@
   type Call = { id: string; caller: string; callee: string; started_ms: number; ended_ms?: number; status: string; recording_ready: boolean; duration_seconds: number }
   type Turn = { turn: number; customer?: string; assistant?: string; customer_at_ms?: number; assistant_at_ms?: number; stt_model?: string; llm_model?: string; tts_model?: string }
   type Event = { event_id: string; turn: number; stage: string; status: string; at_ms: number; elapsed_ms?: number; code?: string; error?: string; metrics: Record<string, string | number | boolean | null> }
-  type Timing = { turn: number; stages_ms: Record<string, number>; speech_end_to_audio_socket_ms?: number; caller_tx_end_to_rtp_receive_ms?: number; failure_stage?: string; error?: string }
+  type Timing = { turn: number; stages_ms: Record<string, number>; speech_end_to_audio_socket_ms?: number; caller_tx_end_to_rtp_receive_ms?: number; failure_stage?: string; error?: string; verified_knowledge?: boolean; mcp_grounding?: string; mcp_fallback?: string }
   type Diagnostics = { timeline: Event[]; turns: Timing[]; handset_audible_timestamp: string }
 
   let status = $state<Status>()
@@ -19,6 +21,8 @@
   let call = $state<Call>()
   let turns = $state<Turn[]>([])
   let diagnostics = $state<Diagnostics>()
+  type Consultation = NonNullable<ComponentProps<typeof ConsultationPanel>['snapshot']>
+  let consultation = $state<Consultation>()
   let error = $state('')
   let busy = false
   let generation = 0
@@ -52,13 +56,15 @@
   async function details(id: string) {
     const request = ++generation
     const path = '/calls/' + encodeURIComponent(id)
-    const [next, nextTurns, nextDiagnostics] = await Promise.all([
+    const [next, nextTurns, nextDiagnostics, nextConsultation] = await Promise.all([
       read<Call>(path), read<Turn[]>(path + '/turns'), read<Diagnostics>(path + '/diagnostics?summary=1'),
+      read<Consultation>(path + '/consultation'),
     ])
     if (request === generation && selection === id) {
       call = next
       turns = nextTurns
       diagnostics = nextDiagnostics
+      consultation = nextConsultation
     }
   }
 
@@ -67,6 +73,7 @@
     call = undefined
     turns = []
     diagnostics = undefined
+    consultation = undefined
     events = undefined
     eventPage = 1
     error = ''
@@ -163,6 +170,9 @@
             </li>
           {/each}
         </ol>
+        {#key call.id}
+          <ConsultationPanel callID={call.id} turnNumbers={turns.map(turn => turn.turn)} snapshot={consultation} />
+        {/key}
         {#if diagnostics}
           <h3>Audio pipeline diagnostics</h3>
           <p class="subtle">Response timing ends at the first non-silent AudioSocket write. Demo RTP timing starts at the end of caller transmission. Handset timing is unavailable.</p>
@@ -171,9 +181,14 @@
               <summary>{timing.turn ? 'Turn ' + timing.turn : 'Greeting and media'}
                 {#if timing.speech_end_to_audio_socket_ms !== undefined} · Response {elapsed(timing.speech_end_to_audio_socket_ms)}{/if}
                 {#if timing.failure_stage} · {timing.failure_stage}: {timing.error || 'Unavailable'}{/if}
+                {#if timing.verified_knowledge} · Matched AAU program fields
+                {:else if timing.mcp_grounding === 'reference_only'} · AAU reference only
+                {:else if timing.verified_knowledge === false && !timing.mcp_grounding} · Historical lookup, grounding unverified
+                {/if}
+                {#if timing.mcp_fallback} · {timing.mcp_fallback.replaceAll('_', ' ')}{/if}
               </summary>
               <dl class="agent-status">
-                {#each ['vad_started','vad_ended','normalization','stt','llm','tts','conversion','playback'] as step (step)}
+                {#each ['vad_started','vad_ended','normalization','stt','llm','mcp_selection','mcp_answer','tts','conversion','playback'] as step (step)}
                   <div><dt>{step.replaceAll('_',' ')}</dt><dd>{elapsed(timing.stages_ms[step])}</dd></div>
                 {/each}
                 <div><dt>End of caller transmit to received RTP</dt><dd>{elapsed(timing.caller_tx_end_to_rtp_receive_ms)}</dd></div>
@@ -182,7 +197,7 @@
           {/each}
           <label>Event stage <select bind:value={stage} onchange={() => diagnosticPage(1)}>
             <option value="">All stages</option>
-            {#each ['session','media','vad','normalization','stt','llm','tts','conversion','playback','artifact','ari'] as name (name)}
+            {#each ['session','media','vad','normalization','stt','llm','mcp_selection','mcp_answer','mcp_fallback','tts','conversion','playback','artifact','ari'] as name (name)}
               <option value={name}>{name}</option>
             {/each}
           </select></label>

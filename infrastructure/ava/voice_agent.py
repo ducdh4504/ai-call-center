@@ -15,6 +15,7 @@ import aiohttp
 import webrtcvad
 from src.pipelines.base import STTComponent, LLMComponent, TTSComponent
 from src import voice_events as events
+from src import consultation
 
 STAGES = {
     "stt": ("STT_BASE_URL", "STT_TRANSCRIBE_PATH", "/v1/audio/transcriptions", "AVA_STT_MODEL", "viegem-asr"),
@@ -121,7 +122,7 @@ class GPUStackComponent:
         if self.client:
             await self.client.close()
 
-    async def post(self, call_id, model, **kwargs):
+    async def post(self, call_id, model, release_on_error=True, **kwargs):
         url, _ = endpoint(self.stage)
         key = os.getenv("STT_API_KEY", "")
         start = time.monotonic()
@@ -147,9 +148,11 @@ class GPUStackComponent:
             message = str(exc) if isinstance(exc, ProviderError) else (
                 "GPUStack request timed out." if code == "timeout" else "GPUStack connection failed."
             )
-            events.emit(call_id, self.stage, "failed", elapsed=time.monotonic()-start,
+            event_stage = self.stage if release_on_error else "mcp_selection"
+            events.emit(call_id, event_stage, "failed", elapsed=time.monotonic()-start,
                         code=code, message=message, http_status=status, model=model)
-            release(call_id)
+            if release_on_error:
+                release(call_id)
             return None
 
 
@@ -223,6 +226,12 @@ class GPUStackLLM(GPUStackComponent, LLMComponent):
             if item.get("role") in ("user", "assistant") and isinstance(item.get("content"), str):
                 messages.append({"role": item["role"], "content": item["content"][:2000]})
         messages.append({"role": "user", "content": transcript})
+        if consultation.enabled():
+            started = time.monotonic()
+            text = await consultation.answer(self, call_id, model, messages, transcript, parse_json, final_content, contains_key)
+            events.emit(call_id, "llm", "completed", elapsed=time.monotonic()-started, model=model,
+                        text_available=True, context_messages=len(messages)-2, assistant=text)
+            return text
         result = await self.post(call_id, model, json={"model": model, "messages": messages})
         if result is None:
             return ""

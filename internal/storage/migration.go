@@ -18,7 +18,7 @@ func migrate(db *sql.DB) error {
 	if err = tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 4 {
+	if version > 5 {
 		return fmt.Errorf("unsupported SQLite schema version %d", version)
 	}
 	if version < 2 {
@@ -36,7 +36,13 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 5 {
+		if _, err = tx.Exec(schemaV5); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(`
+		UPDATE aau_tool_calls SET status='failed',code='interrupted' WHERE status='processing';
 		UPDATE transcription_segments SET status='PENDING' WHERE status='PROCESSING';
 		UPDATE transcription_jobs SET status='PENDING' WHERE status='PROCESSING';
 		UPDATE calls SET status='PENDING' WHERE status='PROCESSING';

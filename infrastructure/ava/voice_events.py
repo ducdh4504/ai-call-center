@@ -32,6 +32,7 @@ class Call:
     wire_bytes: int = 0
     wire_peak: int = 0
     hold_until: float = 0
+    consultation_task: asyncio.Task | None = None
 
 
 async def deliver():
@@ -80,7 +81,7 @@ def emit(call_id, stage, status, *, elapsed=None, code="", message="", **fields)
 def start(call_id, channel):
     if not call_id or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,79}", call_id):
         return
-    match = re.fullmatch(r"PJSIP/(1001|1002|9101)-[0-9a-fA-F]+", channel.get("name", ""))
+    match = re.fullmatch(r"PJSIP/(100[1-8]|9101)-[0-9a-fA-F]+", channel.get("name", ""))
     if not match or channel.get("dialplan", {}).get("exten") != "7000":
         return
     calls[call_id] = Call(match.group(1))
@@ -89,6 +90,9 @@ def start(call_id, channel):
 
 def end(call_id, status="ended"):
     if call_id in calls:
+        task = calls[call_id].consultation_task
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
         playback_end(call_id, "channel-ended")
         emit(call_id, "session", status)
         calls.pop(call_id, None)

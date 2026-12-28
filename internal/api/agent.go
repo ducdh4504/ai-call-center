@@ -89,6 +89,9 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 		RTPMS      *float64           `json:"caller_tx_end_to_rtp_receive_ms,omitempty"`
 		Failure    string             `json:"failure_stage,omitempty"`
 		Error      string             `json:"error,omitempty"`
+		Verified   *bool              `json:"verified_knowledge,omitempty"`
+		Grounding  string             `json:"mcp_grounding,omitempty"`
+		Fallback   string             `json:"mcp_fallback,omitempty"`
 	}
 	indices := map[int]int{}
 	summary := []turnSummary{}
@@ -108,10 +111,23 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 				if event.Stage == "vad" {
 					key = "vad_" + event.Status
 				}
-				entry.StagesMS[key] = *event.Elapsed
+				if key == "mcp_selection" {
+					entry.StagesMS[key] += *event.Elapsed
+				} else {
+					entry.StagesMS[key] = *event.Elapsed
+				}
 			}
 		}
-		if event.Status == "failed" || event.Status == "empty" || event.Status == "rejected" || event.Status == "disconnected" {
+		if event.Stage == "mcp_fallback" || event.Stage == "mcp_answer" {
+			var metrics struct{ Grounding string }
+			_ = json.Unmarshal(event.Metrics, &metrics)
+			entry.Grounding = metrics.Grounding
+			validated := event.Stage == "mcp_answer" && metrics.Grounding == "structured_program_fields"
+			entry.Verified = &validated
+			entry.Fallback = event.Code
+		}
+		if (event.Status == "failed" || event.Status == "empty" || event.Status == "rejected" || event.Status == "disconnected") &&
+			!(event.Stage == "vad" && event.Code == "no_speech") {
 			entry.Failure, entry.Error = event.Stage, event.Error
 			if entry.Error == "" {
 				entry.Error = event.Code
@@ -153,9 +169,14 @@ func (s *Server) agentExport(w http.ResponseWriter, r *http.Request) {
 		databaseError(w, err)
 		return
 	}
+	tools, err := s.Pipeline.Store.ToolCalls(r.Context(), call.ID)
+	if err != nil {
+		databaseError(w, err)
+		return
+	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": call.ID + "-conversation." + format}))
 	if format == "json" {
-		jsonResponse(w, 200, map[string]any{"call": call, "turns": turns})
+		jsonResponse(w, 200, map[string]any{"call": call, "turns": turns, "tool_calls": tools})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -170,10 +191,20 @@ func (s *Server) agentExport(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintln(w)
 	}
+	if len(tools) > 0 {
+		fmt.Fprintln(w, "AAU tool calls")
+		for _, tool := range tools {
+			fmt.Fprintf(w, "Turn %d · %s · %s", tool.Turn, tool.Name, tool.Status)
+			if tool.Code != "" {
+				fmt.Fprintf(w, " · %s", tool.Code)
+			}
+			fmt.Fprintln(w)
+		}
+	}
 }
 
 var eventCode = regexp.MustCompile("^[a-zA-Z0-9_-]{0,64}$")
-var stages = []string{"session", "media", "vad", "normalization", "stt", "llm", "tts", "conversion", "playback", "artifact", "ari"}
+var stages = []string{"session", "media", "vad", "normalization", "stt", "llm", "tts", "conversion", "playback", "artifact", "ari", "mcp_selection", "mcp_answer", "mcp_fallback"}
 var eventStatuses = []string{"started", "received", "observed", "ended", "disconnected", "interrupted", "completed", "failed", "empty", "rejected", "limited", "saved"}
 
 func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
@@ -217,10 +248,16 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 	safe := make(map[string]json.RawMessage)
 	for _, key := range []string{"model", "http_status", "text_available", "context_messages", "transport", "codec", "sample_rate", "channels", "bytes", "duration_ms", "peak_frame_rms",
 		"silence_timeout_ms", "reason", "voiced_ms", "limit_ms", "source", "target", "input_duration_ms", "output_duration_ms", "samples",
-		"media_type", "format", "source_rate", "source_channels", "source_bits", "source_duration_ms", "sent_samples", "clock", "artifact"} {
+		"media_type", "format", "source_rate", "source_channels", "source_bits", "source_duration_ms", "sent_samples", "clock", "artifact", "selected_tools"} {
 		if raw := metrics[key]; len(raw) > 0 && len(raw) < 256 && raw[0] != '{' && raw[0] != '[' {
 			safe[key] = raw
 		}
+	}
+	var grounding string
+	if json.Unmarshal(metrics["grounding"], &grounding) == nil &&
+		((event.Stage == "mcp_answer" && (grounding == "structured_program_fields" || grounding == "reference_only")) ||
+			(event.Stage == "mcp_fallback" && grounding == "none")) {
+		safe["grounding"] = metrics["grounding"]
 	}
 	if len(model) > 128 || len(customer) > 8000 || len(assistant) > 2000 ||
 		strings.Contains(customer, s.AgentToken) || strings.Contains(assistant, s.AgentToken) || strings.Contains(event.Error, s.AgentToken) {
@@ -240,7 +277,7 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 }
 
 func validAgentEvent(e storage.AgentEvent) bool {
-	return storage.ValidID(e.ID) && storage.ValidID(e.CallID) && (e.Caller == "1001" || e.Caller == "1002" || e.Caller == "9101") &&
+	return storage.ValidID(e.ID) && storage.ValidID(e.CallID) && telephony.IsAgentCaller(e.Caller) &&
 		e.Turn >= 0 && e.Turn <= 10000 && slices.Contains(stages, e.Stage) && slices.Contains(eventStatuses, e.Status) &&
 		e.At > 0 && e.At <= time.Now().Add(time.Minute).UnixMilli() && eventCode.MatchString(e.Code) && len(e.Error) <= 300 &&
 		(e.Elapsed == nil || (*e.Elapsed >= 0 && *e.Elapsed <= 600000))

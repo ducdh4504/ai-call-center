@@ -12,6 +12,17 @@ from src import voice_agent, voice_events
 
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_agent_caller_extensions(self):
+        with patch.object(voice_events, "calls", {}), patch.object(voice_events, "emit"):
+            for extension in (*map(str, range(1001, 1009)), "9101"):
+                channel = {"name": f"PJSIP/{extension}-000000ac", "dialplan": {"exten": "7000"}}
+                voice_events.start(f"allowed-{extension}", channel)
+                self.assertEqual(voice_events.calls[f"allowed-{extension}"].caller, extension)
+            for extension, destination in (("1000", "7000"), ("1009", "7000"), ("9102", "7000"), ("1008", "1001")):
+                channel = {"name": f"PJSIP/{extension}-000000ac", "dialplan": {"exten": destination}}
+                voice_events.start(f"blocked-{extension}", channel)
+                self.assertNotIn(f"blocked-{extension}", voice_events.calls)
+
     def test_reasoning_never_becomes_speech(self):
         body = {"choices": [{"message": {"content": "Xin chào.", "reasoning_content": "hidden",
                                          "reasoning": "also hidden"}}]}
@@ -52,7 +63,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         await site.start()
         base = f"http://127.0.0.1:{runner.addresses[0][1]}"
         adapter = voice_agent.GPUStackTTS("gpustack_tts", {})
-        with patch.dict("os.environ", {"TTS_BASE_URL": base, "STT_API_KEY": "fixture-token", "TTS_RESPONSE_FORMAT": "wav"}), \
+        with patch.dict("os.environ", {"TTS_BASE_URL": base, "STT_API_KEY": "fixture-token", "TTS_RESPONSE_FORMAT": "wav",
+                                      "TTS_MODEL_NAME": "kokoro-vietnamese"}), \
                 patch.object(voice_events, "emit") as emit:
             await adapter.open_call("fixture", {})
             try:

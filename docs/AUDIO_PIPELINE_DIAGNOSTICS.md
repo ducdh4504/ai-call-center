@@ -1,5 +1,7 @@
 # Audio pipeline diagnostics
 
+In AAU consultation mode, Conversation Diagnostics also shows sanitized tool calls and approved argument field names, accumulated tool-selection time, final-answer time, verification and fallback state. Use the per-tool duration for MCP execution and the response summary for the time to first AudioSocket output. [AAU benchmark](MCP_PERFORMANCE_BENCHMARK.md)
+
 The v0.3.1 Diagnostics tab pages events and filters by stage. VAD start measures the time from the first voiced candidate to confirmation. VAD end measures from the last voiced frame to closure. Demo receiver timing measures the end of caller RTP transmission to the first speech-bearing inbound frame. The engine's response measurement ends at its first non-silent AudioSocket output. Handset acoustic timing remains unavailable. [Demo Lab API](DEMO_LAB.md)
 
 Open **AI Voice Agent · 7000**, select a call, and expand a turn under **Audio pipeline diagnostics**. The timeline groups persisted events by Asterisk channel ID and turn number. Turn 0 covers the greeting and startup media. Times shown in the timeline come from actual AVA observations.

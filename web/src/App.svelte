@@ -5,6 +5,7 @@
   import HistoryFilters from './HistoryFilters.svelte'
   import DemoLab from './DemoLab.svelte'
   import ProviderPanel from './ProviderPanel.svelte'
+  import MCPPanel from './MCPPanel.svelte'
   import { emptyFilters, query, type Page, type Filters } from './lab-api'
 
   type Call = { id: string; source: 'sip' | 'upload'; caller?: string; callee?: string; started: number; answered?: number; ended?: number; duration_seconds: number; status: string }
@@ -387,5 +388,5 @@
   </section>
   {#if ['agent','diagnostics'].includes(route)}<VoiceAgent target={routeID} mode={route} models={settings?.models ?? []} />{/if}
   {#if route === 'demo'}<DemoLab />{/if}
-  {#if route === 'settings'}<ProviderPanel />{/if}
+  {#if route === 'settings'}<ProviderPanel /><MCPPanel />{/if}
 </main>

@@ -34,7 +34,7 @@ func (s *Server) labStatus(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]any{"enabled": enabled, "scenarios": demo.Scenarios(),
 		"asterisk":       telephony.Asterisk(r.Context(), s.ARIURL, s.ARIPassword),
 		"ava_configured": s.AVAHealthURL != "", "contacts": telephony.Endpoints(r.Context(), s.ARIURL, s.ARIPassword),
-		"sip_host": "127.0.0.1", "sip_port": s.SIPDisplayPort})
+		"sip_host": s.SIPDisplayHost, "sip_port": s.SIPDisplayPort})
 }
 
 func (s *Server) labRuns(w http.ResponseWriter, r *http.Request) {

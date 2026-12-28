@@ -1,12 +1,14 @@
 # AI Voice Agent
 
+With AAU mode enabled, extension 7000 uses the [v0.4.0 consultation flow](MCP_ARCHITECTURE.md). The general-purpose flow described below applies when AAU mode is disabled.
+
 The v0.3.1 [Demo Lab](DEMO_LAB.md) uses private SIP identity 9101 to exercise extension 7000 through Asterisk, AudioSocket, AVA VAD and GPUStack. The Go runner sends synthetic caller speech in PCMU over RTP. AVA receives 8 kHz mono signed-linear AudioSocket samples, sends 16 kHz PCM WAV to STT, and converts Kokoro output to 8 kHz signed-linear playback.
 
-Extension **7000** runs a Vietnamese voice agent when the optional AVA profile is active. Extensions 1001 and 1002 still call each other directly. Each conversation belongs to one SIP call.
+Extension **7000** runs a Vietnamese voice agent when the optional AVA profile is active. Human extensions 1001–1008 can reach it or call each other. Each conversation belongs to one SIP call.
 
 ```mermaid
 flowchart LR
-    Phone[1001 or 1002] <-->|SIP and RTP| Asterisk
+    Phone[Human extensions 1001–1008] <-->|SIP and RTP| Asterisk
     Asterisk <-->|ARI and AudioSocket| AVA[AVA Core 7.6.3]
     AVA --> VAD[WebRTC VAD and utterance buffer]
     VAD --> STT[VieGem-ASR or QUAN]

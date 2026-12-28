@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ai-call-center/internal/storage"
+	"ai-call-center/internal/telephony"
 )
 
 var searchID = regexp.MustCompile("^[a-zA-Z0-9.-]{1,80}$")
@@ -41,8 +42,7 @@ func parseHistory(q url.Values) (storage.HistoryFilter, error) {
 	f.Type, f.Status, f.Caller, f.Callee, f.Model, f.Query = q.Get("type"), q.Get("status"), q.Get("caller"), q.Get("callee"), q.Get("model"), q.Get("q")
 	if !slices.Contains([]string{"", "human", "ai", "upload", "demo"}, f.Type) ||
 		!slices.Contains([]string{"", storage.Pending, storage.Processing, storage.Completed, storage.Failed, storage.NotConfigured}, f.Status) ||
-		!slices.Contains([]string{"", "1001", "1002", "9101", "9102", "7000"}, f.Caller) ||
-		!slices.Contains([]string{"", "1001", "1002", "9101", "9102", "7000"}, f.Callee) ||
+		!validHistoryExtension(f.Caller) || !validHistoryExtension(f.Callee) ||
 		(f.Model != "" && !historyModel.MatchString(f.Model)) || (f.Query != "" && !searchID.MatchString(f.Query)) {
 		return f, errors.New("invalid history filter")
 	}
@@ -63,6 +63,11 @@ func parseHistory(q url.Values) (storage.HistoryFilter, error) {
 		return f, errors.New("invalid date range")
 	}
 	return f, nil
+}
+
+func validHistoryExtension(extension string) bool {
+	return extension == "" || extension == "7000" ||
+		telephony.IsHumanExtension(extension) || telephony.IsDemoExtension(extension)
 }
 
 func (s *Server) pageCalls(w http.ResponseWriter, r *http.Request) {
