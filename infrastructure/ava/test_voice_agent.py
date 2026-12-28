@@ -4,7 +4,7 @@ import io
 import math
 import struct
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import wave
 
 from aiohttp import web
@@ -51,7 +51,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         async def unavailable(request):
             nonlocal count
             count += 1
-            self.assertEqual(await request.json(), {"model": "kokoro-vietnamese", "input": "Xin chào", "response_format": "wav"})
+            self.assertEqual(await request.json(), {"model": "vienue-v3-turbo-enhanced", "voice": "Mai Anh",
+                                                    "input": "Xin chào", "response_format": "wav", "speed": 1.10})
             return web.json_response({"error": "sensitive output from test double"}, status=503)
 
         app = web.Application()
@@ -64,7 +65,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         base = f"http://127.0.0.1:{runner.addresses[0][1]}"
         adapter = voice_agent.GPUStackTTS("gpustack_tts", {})
         with patch.dict("os.environ", {"TTS_BASE_URL": base, "STT_API_KEY": "fixture-token", "TTS_RESPONSE_FORMAT": "wav",
-                                      "TTS_MODEL_NAME": "kokoro-vietnamese"}), \
+                                      "TTS_MODEL_NAME": "vienue-v3-turbo-enhanced", "AVA_EVENT_TOKEN": "",
+                                      "TTS_VOICE": "Mai Anh", "TTS_SPEECH_RATE": ""}), \
                 patch.object(voice_events, "emit") as emit:
             await adapter.open_call("fixture", {})
             try:
@@ -74,7 +76,26 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(count, 1)
             self.assertEqual(emit.call_args.args, ("fixture", "tts", "failed"))
             self.assertEqual(emit.call_args.kwargs["http_status"], 503)
+            self.assertEqual(emit.call_args.kwargs["requested_voice"], "Mai Anh")
+            self.assertEqual(emit.call_args.kwargs["speech_rate"], 1.10)
             self.assertNotIn("sensitive", emit.call_args.kwargs["message"])
+
+    async def test_consultant_playback_uses_the_returned_audio_sample_count(self):
+        call_id = "native-rate"
+        call = voice_events.calls[call_id] = voice_events.Call("1001")
+        self.addCleanup(voice_events.calls.pop, call_id, None)
+        adapter = voice_agent.GPUStackTTS("gpustack_tts", {})
+        adapter.voice = "Mai Anh"
+        # The provider has already applied speed before returning these 900 ms.
+        audio = voice_agent.wav_bytes(struct.pack("<h", 900)*21600, 24000)
+        with patch.dict("os.environ", {"TTS_BASE_URL": "http://fixture.invalid",
+                                      "TTS_RESPONSE_FORMAT": "wav", "TTS_SPEECH_RATE": "1.10"}), \
+                patch.object(adapter, "post", AsyncMock(return_value=(audio, "audio/wav", 200, 0.1))) as post, \
+                patch.object(voice_events, "emit"):
+            output = b"".join([chunk async for chunk in adapter.synthesize(call_id, "Xin chào.", {})])
+        self.assertEqual(post.await_args.kwargs["json"]["speed"], 1.10)
+        self.assertEqual(len(output), 14400)
+        self.assertEqual(call.expected_samples, 7200)
 
     async def test_vad_rejects_overlong_audio_without_partial_transcription(self):
         queue = asyncio.Queue()
@@ -84,12 +105,14 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         audio = struct.pack("<320h", *(int(1500*math.sin(i*0.16)) for i in range(320)))
         submitted = []
         notices = []
+        notice_ready = asyncio.Event()
 
         async def process(pcm):
             submitted.append(pcm)
 
         async def notify():
             notices.append(True)
+            notice_ready.set()
 
         with patch("src.voice_agent.webrtcvad.Vad") as detector, patch.object(voice_events, "emit") as emit, \
                 patch.dict("os.environ", {"AVA_MAX_UTTERANCE_MS": "1000", "AVA_VAD_MIN_MS": "100"}):
@@ -99,17 +122,51 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(60):
                 queue.put_nowait(audio)
             queue.put_nowait(bytes(640))
-            # Use the media-idle timeout to close this continuous utterance.
-            async def close():
-                await asyncio.sleep(0.3)
-                queue.put_nowait(None)
-            task = asyncio.create_task(close())
+            # End the fixture after the media-idle timer has handled the utterance.
             with patch.dict("os.environ", {"AVA_VAD_END_MS": "200"}):
-                await voice_agent.utterances(queue, process, call_id, notify)
-            await task
+                task = asyncio.create_task(voice_agent.utterances(queue, process, call_id, notify))
+                try:
+                    await asyncio.wait_for(notice_ready.wait(), 2)
+                finally:
+                    queue.put_nowait(None)
+                    await task
         self.assertEqual(submitted, [])
         self.assertEqual(notices, [True])
         self.assertTrue(any(c.args[1:] == ("vad", "started") for c in emit.call_args_list))
+
+    async def test_vad_default_keeps_speech_across_a_short_pause(self):
+        queue = asyncio.Queue()
+        call_id = "vad-short-pause"
+        voice_events.calls[call_id] = voice_events.Call("1001")
+        self.addCleanup(voice_events.calls.pop, call_id, None)
+        first = struct.pack("<h", 1200)*320
+        second = struct.pack("<h", 1800)*320
+        captured = asyncio.Queue()
+
+        async def process(pcm):
+            captured.put_nowait(pcm)
+
+        async def notify():
+            self.fail("short utterance was rejected")
+
+        with patch.dict("os.environ", {"AVA_VAD_END_MS": "500", "AVA_VAD_MIN_MS": "100"}), \
+                patch("src.voice_agent.webrtcvad.Vad") as detector, patch.object(voice_events, "emit"):
+            detector.return_value.is_speech.return_value = True
+            for _ in range(12):
+                queue.put_nowait(first)
+            task = asyncio.create_task(voice_agent.utterances(queue, process, call_id, notify))
+            try:
+                await asyncio.sleep(0.28)
+                self.assertTrue(captured.empty())
+                queue.put_nowait(bytes(640))
+                for _ in range(12):
+                    queue.put_nowait(second)
+                pcm = await asyncio.wait_for(captured.get(), 1.5)
+                self.assertIn(first, pcm)
+                self.assertTrue(pcm.endswith(second*12))
+            finally:
+                queue.put_nowait(None)
+                await task
 
 
 if __name__ == "__main__":

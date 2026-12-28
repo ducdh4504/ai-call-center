@@ -21,7 +21,7 @@ replace("pipelines/orchestrator.py", [
 replace("engine.py", [
     ("from src.pipelines.base import LLMResponse",
      "from src.pipelines.base import LLMResponse\n"
-     "from src import voice_agent, voice_events"),
+     "from src import barge_in, voice_agent, voice_events"),
     ('            await self._handle_caller_stasis_start_hybrid(channel_id, channel)\n        elif',
      '            voice_events.start(channel_id, channel)\n'
      '            await self._handle_caller_stasis_start_hybrid(channel_id, channel)\n        elif'),
@@ -31,6 +31,17 @@ replace("engine.py", [
     ('            # Track frame count per call\n',
      '            voice_events.wire(caller_channel_id, frame_format, frame_rate, audio_bytes)\n'
      '            # Track frame count per call\n'),
+    ('            # CRITICAL FIX: Check for pipeline mode FIRST before routing to monolithic providers\n'
+     '            if self._pipeline_forced.get(caller_channel_id):\n'
+     '                # AAVA-28: Check gating to prevent agent from hearing its own TTS output\n'
+     '                if not session.audio_capture_enabled:\n'
+     '                    # Pipelines: allow barge-in detection during TTS gating, but do not forward audio until triggered.\n',
+     '            # CRITICAL FIX: Check for pipeline mode FIRST before routing to monolithic providers\n'
+     '            if self._pipeline_forced.get(caller_channel_id):\n'
+     '                # The GPUStack dialog owns VAD during overlap and needs pre-roll.\n'
+     '                voice_call = voice_events.calls.get(caller_channel_id)\n'
+     '                if not session.audio_capture_enabled and not (voice_call and voice_call.dialog):\n'
+     '                    # Pipelines: allow barge-in detection during TTS gating, but do not forward audio until triggered.\n'),
     ('                                self._resample_state_pipeline16k[caller_channel_id] = state\n'
      '                            except (TypeError, ValueError, IndexError):\n'
      '                                pcm16 = pcm_bytes\n'
@@ -103,8 +114,22 @@ replace("engine.py", [
      '            if pipeline.tts_key == "gpustack_tts":\n'
      '                greeting = os.getenv("AVA_GREETING") or (voice_agent.consultation.GREETING if voice_agent.consultation.enabled() else greeting)\n'
      '            # Final pass: ensure greeting can safely reference template variables.'),
+    ('            # Bound pipeline greeting handoff just like monolithic providers.',
+     '            if (call_id in voice_events.calls and voice_events.barge_enabled()\n'
+     '                    and pipeline.stt_key == "gpustack_stt" and pipeline.llm_key == "gpustack_llm"\n'
+     '                    and pipeline.tts_key == "gpustack_tts" and self.config.audio_transport == "audiosocket"):\n'
+     '                inbound = self._pipeline_queues.get(call_id)\n'
+     '                if inbound is not None:\n'
+     '                    await self._stop_connection_audio(session, reason="pipeline-ready")\n'
+     '                    await self._no_input_mark_ready(call_id)\n'
+     '                    if call_id in voice_events.calls:\n'
+     '                        dialog = barge_in.Dialog(self, session, pipeline, stt_options, llm_options)\n'
+     '                        await dialog.run(inbound, greeting)\n'
+     '                return\n\n'
+     '            # Bound pipeline greeting handoff just like monolithic providers.'),
     ('                "status": "healthy" if is_ready else "degraded",',
      '                "status": "healthy" if is_ready else "degraded",\n'
+     '                "barge_in_enabled": voice_events.barge_enabled(),\n'
      '                "voice_components": {name: {"configured": voice_agent.configured(name),\n'
      '                    "model": os.getenv(settings[3]) or settings[4]} for name, settings in voice_agent.STAGES.items()},'),
 ])
@@ -123,9 +148,31 @@ replace("ari_client.py", [
 replace("core/streaming_playback_manager.py", [
     ("from src.core.session_store import SessionStore",
      "from src.core.session_store import SessionStore\nfrom src import voice_events"),
+    ('                if self.audio_capture_manager:\n'
+     '                    try:\n'
+     '                        self.audio_capture_manager.append_encoded(\n'
+     '                            call_id,\n'
+     '                            "agent_out_to_caller",\n'
+     '                            chunk,\n'
+     '                            target_fmt or self.audiosocket_format,\n'
+     '                            int(target_rate or self.sample_rate),\n'
+     '                        )\n'
+     '                    except Exception:\n'
+     '                        logger.debug("Outbound audio capture failed", call_id=call_id, exc_info=True)\n', ''),
     ('                if not success:\n                    logger.warning("AudioSocket streaming send failed"',
      '                voice_events.playback_frame(call_id, chunk, fmt, sample_rate, success)\n'
+     '                if success and self.audio_capture_manager:\n'
+     '                    try:\n'
+     '                        self.audio_capture_manager.append_encoded(call_id, "agent_out_to_caller", chunk, fmt, sample_rate)\n'
+     '                    except Exception:\n'
+     '                        logger.debug("Outbound audio capture failed", call_id=call_id, exc_info=True)\n'
      '                if not success:\n                    logger.warning("AudioSocket streaming send failed"'),
+    ('        """Fallback to file-based playback when streaming fails."""\n        try:',
+     '        """Fallback to file-based playback when streaming fails."""\n'
+     '        voice_call = voice_events.calls.get(call_id)\n'
+     '        if voice_call and voice_call.dialog:\n'
+     '            return\n'
+     '        try:'),
     ('            # Observe segment duration and end reason',
      '            voice_events.playback_end(call_id, str(current.get("end_reason") or "streaming-ended"))\n'
      '            # Observe segment duration and end reason'),

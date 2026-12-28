@@ -115,13 +115,17 @@ func (r *Runner) Start(ctx context.Context, key, kind, scenario string, messages
 	if r.rootContext.Err() != nil {
 		return storage.DemoRun{}, errors.New("application is shutting down")
 	}
+	profiles, err := r.Providers.VoiceProfiles(ctx, r.Store)
+	if err != nil {
+		return storage.DemoRun{}, errors.New("could not load the demo caller voice profile")
+	}
 	d, created, err := r.Store.CreateDemo(ctx, storage.DemoRun{ID: randomID(), Key: key, Kind: kind, Scenario: scenario, Messages: messages})
 	if err != nil || !created {
 		return d, err
 	}
 	runContext, cancel := context.WithTimeout(r.rootContext, r.Timeout)
 	r.active, r.cancel = d.ID, cancel
-	r.worker.Go(func() { r.run(runContext, d) })
+	r.worker.Go(func() { r.run(runContext, d, profiles.Customer) })
 	return d, nil
 }
 func (r *Runner) Cancel(id string) bool {
@@ -135,6 +139,10 @@ func (r *Runner) Cancel(id string) bool {
 }
 
 type Evidence struct {
+	ConfiguredVoice   string     `json:"configured_voice,omitempty"`
+	RequestedVoice    string     `json:"requested_voice,omitempty"`
+	TTSOutcome        string     `json:"tts_outcome,omitempty"`
+	TTSHTTPStatus     int        `json:"tts_http_status,omitempty"`
 	RTP1001           int64      `json:"caller_rtp_frames"`
 	RTP9102           int64      `json:"receiver_rtp_frames,omitempty"`
 	RTPReplies        []int64    `json:"reply_rtp_frames,omitempty"`
@@ -149,8 +157,8 @@ func (r *Runner) save(d storage.DemoRun) {
 		log.Printf("could not store demo progress for %s", d.ID)
 	}
 }
-func (r *Runner) run(ctx context.Context, d storage.DemoRun) {
-	var evidence Evidence
+func (r *Runner) run(ctx context.Context, d storage.DemoRun, voice string) {
+	evidence := Evidence{ConfiguredVoice: voice}
 	err := r.execute(ctx, &d, &evidence)
 	if d.CallID == "" {
 		d.CallID = r.link(d.ID)
@@ -202,10 +210,14 @@ func (r *Runner) execute(ctx context.Context, d *storage.DemoRun, e *Evidence) e
 	for i, message := range d.Messages {
 		d.Turn = i + 1
 		r.save(*d)
-		speech, err := r.Providers.Speak(ctx, message)
+		e.RequestedVoice = e.ConfiguredVoice
+		speech, err := r.Providers.Speak(ctx, message, e.RequestedVoice)
+		e.TTSHTTPStatus = speech.Status
 		if err != nil {
+			e.TTSOutcome = "failed"
 			return fmt.Errorf("caller speech preparation: %w", err)
 		}
+		e.TTSOutcome = "completed"
 		prepared = append(prepared, speech.PCMU)
 	}
 	d.Stage, d.Turn = "registering", 0

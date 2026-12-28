@@ -17,6 +17,7 @@ type Check struct {
 	Media        string                    `json:"media,omitempty"`
 	Live         bool                      `json:"live"`
 	Components   map[string]VoiceComponent `json:"voice_components,omitempty"`
+	BargeIn      *bool                     `json:"barge_in_enabled,omitempty"`
 }
 
 type Endpoint struct {
@@ -108,6 +109,7 @@ func AVA(ctx context.Context, base string) Check {
 		Status      string                    `json:"status"`
 		ARI         bool                      `json:"ari_connected"`
 		Components  map[string]VoiceComponent `json:"voice_components"`
+		BargeIn     *bool                     `json:"barge_in_enabled"`
 		AudioSocket struct {
 			Listening bool `json:"listening"`
 		} `json:"audiosocket"`
@@ -120,6 +122,7 @@ func AVA(ctx context.Context, base string) Check {
 		result.ARI = "CONNECTED"
 	}
 	result.Components = health.Components
+	result.BargeIn = health.BargeIn
 	if health.AudioSocket.Listening {
 		result.Media = "LISTENING"
 	}

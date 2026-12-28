@@ -1,6 +1,7 @@
 """Call-scoped media measurements and bounded asynchronous event delivery."""
 import asyncio
 import audioop
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -15,6 +16,20 @@ log = get_logger(__name__)
 calls = {}
 outbox = asyncio.Queue(maxsize=1024)
 sender = None
+response_scope = ContextVar("voice_response", default=None)
+
+
+def barge_enabled():
+    return os.getenv("BARGE_IN_ENABLED", "false").lower() == "true"
+
+
+def obsolete():
+    scope = response_scope.get()
+    if scope is None:
+        return False
+    call_id, generation = scope
+    call = calls.get(call_id)
+    return call is None or call.generation != generation
 
 
 @dataclass
@@ -33,6 +48,13 @@ class Call:
     wire_peak: int = 0
     hold_until: float = 0
     consultation_task: asyncio.Task | None = None
+    consultation_context: object | None = None
+    consultation_pending: tuple[int, int, object] | None = None
+    generation: int = 0
+    interruption_turn: int = -1
+    dialog: object | None = None
+    playback_turn: int = 0
+    playback_result: str = ""
 
 
 async def deliver():
@@ -60,15 +82,15 @@ async def deliver():
                     await asyncio.sleep(0.2)
 
 
-def emit(call_id, stage, status, *, elapsed=None, code="", message="", **fields):
+def emit(call_id, stage, status, *, elapsed=None, code="", message="", turn=None, **fields):
     global sender
     call = calls.get(call_id)
-    if call is None:
+    if call is None or obsolete():
         return
     if sender is None or sender.done():
         sender = asyncio.create_task(deliver())
     event = dict(event_id=uuid.uuid4().hex, call_id=call_id, caller=call.caller,
-                 turn=call.turn, stage=stage, status=status, at_ms=time.time_ns() // 1_000_000,
+                 turn=call.turn if turn is None else turn, stage=stage, status=status, at_ms=time.time_ns() // 1_000_000,
                  code=code, error=message, metrics=fields)
     if elapsed is not None:
         event["elapsed_ms"] = round(elapsed * 1000, 1)
@@ -85,7 +107,7 @@ def start(call_id, channel):
     if not match or channel.get("dialplan", {}).get("exten") != "7000":
         return
     calls[call_id] = Call(match.group(1))
-    emit(call_id, "session", "started")
+    emit(call_id, "session", "started", barge_in_enabled=barge_enabled())
 
 
 def end(call_id, status="ended"):
@@ -118,14 +140,17 @@ def playback_frame(call_id, chunk, encoding, rate, success):
     if not success:
         if not call.playback_failed:
             call.playback_failed = True
-            emit(call_id, "playback", "failed", code="transport_write", message="AudioSocket write failed.")
+            emit(call_id, "playback", "failed", code="transport_write", message="AudioSocket write failed.",
+                 turn=call.playback_turn)
         return
     if encoding not in ("slin", "slin16", "linear16", "pcm16") or len(chunk) % 2:
         return
+    if call.dialog is not None:
+        call.dialog.echo.add(chunk, rate)
     if not call.started and audioop.rms(chunk, 2) > 16:
         call.started = time.monotonic()
         delay = call.started - call.last_speech if call.turn and call.last_speech else None
-        emit(call_id, "playback", "started", elapsed=delay, sample_rate=rate,
+        emit(call_id, "playback", "started", elapsed=delay, sample_rate=rate, turn=call.playback_turn,
              codec=encoding, clock="last voiced frame to first non-silent AudioSocket write")
     if call.started:
         call.sent_samples += len(chunk) // 2
@@ -139,11 +164,18 @@ def playback_end(call_id, reason):
         interrupted = any(word in reason for word in ("stop", "cancel", "interrupt", "barge", "hangup", "channel-ended"))
         status = "interrupted" if interrupted else "completed"
         code = ""
-        if not interrupted and (call.playback_failed or not call.started or "failure" in reason or "timeout" in reason):
+        if not interrupted and (call.playback_failed or not call.started or "failure" in reason or "timeout" in reason
+                                or (call.dialog is not None and reason != "end-of-stream")):
             status, code = "failed", "no_audio_delivery"
+        call.playback_result = status
+        pending = call.consultation_pending
+        if pending and pending[0] == call.playback_turn:
+            if status == "completed" and pending[:2] == (call.turn, call.generation):
+                call.consultation_context = pending[2]
+            call.consultation_pending = None
         emit(call_id, "playback", status,
              elapsed=time.monotonic()-call.started if call.started else None, code=code,
-             reason=reason, sent_samples=call.sent_samples)
+             reason=reason, sent_samples=call.sent_samples, turn=call.playback_turn)
     call.expected_samples = call.sent_samples = 0
     call.started = 0
     call.playback_failed = False

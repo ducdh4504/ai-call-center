@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api, detail, json, localTime, timing } from './lab-api'
-  type Invocation = { id: number; turn: number; name: string; argument_fields: string; elapsed_ms?: number; status: string; code?: string }
+  type Lookup = { cache: 'hit' | 'miss' | 'shared' | 'bypass'; cache_ms: number; cache_age_ms: number; upstream_ms: number }
+  type Invocation = { id: number; turn: number; name: string; argument_fields: string; elapsed_ms?: number; status: string; code?: string; lookup?: Lookup }
   type Feedback = { turn: number; useful: boolean; reason: string; comment: string; updated_ms: number }
   type Consultation = { tool_calls: Invocation[]; feedback_enabled: boolean; feedback: Feedback[] }
   let { callID, turnNumbers, snapshot }: { callID: string; turnNumbers: number[]; snapshot?: Consultation } = $props()
@@ -41,12 +42,22 @@
 
 {#if snapshot?.tool_calls.length}
   <h3>AAU tool calls</h3>
+  <p class="subtle">Tool calls can overlap. Shared lookups show the same upstream execution.</p>
   <ul>
     {#each snapshot.tool_calls as invocation (invocation.id)}
       <li><strong>Turn {invocation.turn} · {invocation.name}</strong>
-        <span class="subtle"> · {invocation.status} · {timing(invocation.elapsed_ms)}
+        <span class="subtle"> · {invocation.status} · Gateway elapsed {timing(invocation.elapsed_ms)}
           {invocation.code ? ' · ' + invocation.code.replaceAll('_',' ') : ''}</span>
         {#if invocation.argument_fields}<span class="subtle"> · Arguments: {invocation.argument_fields}</span>{/if}
+        {#if invocation.lookup}
+          <p class="subtle">
+            Cache {invocation.lookup.cache}
+            {#if invocation.lookup.cache !== 'bypass'} · Access {timing(invocation.lookup.cache_ms)}{/if}
+            {#if invocation.lookup.cache === 'hit'} · Age {timing(invocation.lookup.cache_age_ms)}
+            {:else if invocation.lookup.upstream_ms > 0} · Upstream {timing(invocation.lookup.upstream_ms)}
+            {/if}
+          </p>
+        {/if}
       </li>
     {/each}
   </ul>

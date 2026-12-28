@@ -12,19 +12,25 @@ Open **AI Voice Agent · 7000**, select a call, and expand a turn under **Audio 
 | VAD | Speech start, rejection or speech end, voiced and submitted duration, silence window or media idle |
 | Normalization | AVA-resampled 16 kHz PCM, WAV container creation, sample count and duration before/after wrapping |
 | STT | Effective model, HTTP status when received, request latency, text availability |
-| LLM | Effective model, HTTP status when received, latency, final-text availability and amount of prior context |
-| TTS | Effective model, HTTP status, response media type and bytes, elapsed request time, verified WAV sample rate, channels, width, and duration |
+| LLM and consultation | End-to-end consultation elapsed, which includes selection, lookups and response generation when AAU mode is enabled |
+| MCP selection and context | LLM selection execution or the time used for deterministic routing and reuse of a fresh call-scoped result |
+| MCP lookup | Gateway elapsed time, cache access and age, miss or shared lookup status, plus upstream execution on uncached work |
+| Response generation | Final model execution or deterministic rendering time |
+| TTS | Effective model, configured and requested voice, provider outcome and HTTP status, response size, elapsed request time and WAV format |
 | Conversion | FFmpeg decode and resample elapsed time, output sample rate, channels, sample count and duration |
 | Playback | First successful non-silent AudioSocket write, local stream cleanup or interruption, and transport-write errors |
+| Barge-in | Enabled state at session start, interruption count, interrupted turn, obsolete response discarded, speech confirmation and local playback stop timestamps |
 | ARI | Lost ARI event transport, when observable |
 
 The response latency is measured from the last VAD-classified voiced frame to the first successful non-silent AudioSocket write. It includes end-of-speech detection, provider calls, conversion, and local buffering. It does not measure acoustic arrival at the handset. Playback completion is local stream completion. AudioSocket supplies no remote playout acknowledgement. Stage measurements and failures are shown independently.
+
+Use the first-write latency to compare complete turns. Selection and response-generation times sit inside consultation elapsed time, and parallel tools overlap. A shared lookup reports the same upstream execution for each waiter. A cache hit reports access time and age from the original lookup. Existing calls recorded before cache diagnostics have no cache timing.
 
 ## APIs
 
 | Route | Result |
 | --- | --- |
-| `GET /api/agent/status` | Engine liveness, ARI, media listener, conversation readiness and configured models |
+| `GET /api/agent/status` | Engine liveness, ARI, media listener, conversation readiness, Barge-in state and configured models |
 | `GET /api/agent/calls` | Newest 50 conversations |
 | `GET /api/agent/calls/{id}` | Caller, extension, timestamps, duration, status and recording availability |
 | `GET /api/agent/calls/{id}/turns` | Ordered live messages, timestamps and model names |
@@ -37,4 +43,4 @@ The private sender uses `AVA_EVENT_TOKEN` or, when unset, the existing AVA ARI s
 
 Set `AVA_DEBUG_CALLER=1001` or `1002` only for a controlled test. Recreate the AVA service to apply it. Clear that setting immediately after the test. Artifacts are stored under `/app/data/voice-debug` in the private AVA volume and have no dashboard download route. An operator with Docker access can copy specifically approved files after the call.
 
-The collection includes the accepted raw PCM utterance from AVA's 16 kHz queue, the WAV sent to STT, the original Kokoro response, and the converted playback WAV. Debug capture is disabled by default. It is restricted to the selected caller, the first 20 turns, and a 20 MB total directory quota. Remove approved artifacts during retention maintenance so later tests have space.
+The collection includes the accepted PCM utterance from AVA's 16 kHz queue, the WAV sent to STT, the original GPUStack response, and the converted WAV prepared for playback. The prepared WAV can contain speech that was never sent, while the finalized Asterisk recording captures channel audio. Debug capture is disabled by default. It is restricted to the selected caller, the first 20 turns, and a 20 MB total directory quota.

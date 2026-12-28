@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"ai-call-center/internal/storage"
 	"ai-call-center/internal/stt"
 )
 
@@ -25,6 +27,8 @@ type ProviderConfig struct {
 	STTModels                  []string
 	LLMBase, LLMPath, LLMModel string
 	TTSBase, TTSPath, TTSModel string
+	VoiceDefaults              storage.VoiceProfiles
+	ConsultantSpeechRate       float64
 	Key                        string
 	Timeout                    time.Duration
 }
@@ -51,6 +55,21 @@ type Health struct {
 }
 
 func NewProviders(c ProviderConfig) (*Providers, error) {
+	if c.ConsultantSpeechRate == 0 {
+		c.ConsultantSpeechRate = 1.10
+	}
+	if math.IsNaN(c.ConsultantSpeechRate) || c.ConsultantSpeechRate < 0.5 || c.ConsultantSpeechRate > 2 {
+		return nil, errors.New("TTS_SPEECH_RATE must be between 0.5 and 2.0")
+	}
+	if c.VoiceDefaults.Consultant == "" {
+		c.VoiceDefaults.Consultant = "Mai Anh"
+	}
+	if c.VoiceDefaults.Customer == "" {
+		c.VoiceDefaults.Customer = "Minh Quân"
+	}
+	if err := ValidateProfiles(c.VoiceDefaults); err != nil {
+		return nil, fmt.Errorf("invalid TTS_VOICE or DEMO_CALLER_VOICE: %w", err)
+	}
 	p := &Providers{config: c, http: &http.Client{Timeout: c.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		endpoints: map[string]string{}, checks: map[string]reachResult{}}
 	for role, base := range map[string]string{"stt": c.STTBase, "llm": c.LLMBase, "tts": c.TTSBase} {
@@ -184,6 +203,15 @@ func (p *Providers) post(ctx context.Context, role string, body any) (data []byt
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if role == "tts" && res.StatusCode == http.StatusBadRequest {
+			var result struct {
+				Error struct{ Code, Param string }
+			}
+			if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&result) == nil &&
+				result.Error.Code == "invalid_voice" && result.Error.Param == "voice" {
+				return nil, "", res.StatusCode, &providerError{res.StatusCode, "GPUStack rejected the selected voice preset (HTTP 400)"}
+			}
+		}
 		return nil, "", res.StatusCode, &providerError{res.StatusCode, fmt.Sprintf("GPUStack returned HTTP %d", res.StatusCode)}
 	}
 	data, err = io.ReadAll(io.LimitReader(res.Body, (2<<20)+1))
@@ -202,30 +230,45 @@ type Speech struct {
 	PCMU                 []byte
 }
 
-func (p *Providers) synthesize(ctx context.Context, text string) (Speech, error) {
+func (p *Providers) synthesize(ctx context.Context, text, voice string, rate float64) (Speech, error) {
+	if !ValidVoice(voice) {
+		return Speech{}, errors.New("select a supported GPUStack voice")
+	}
 	start := time.Now()
-	data, media, status, err := p.post(ctx, "tts", map[string]string{"model": p.config.TTSModel, "response_format": "wav", "input": text})
+	body := map[string]any{"model": p.config.TTSModel, "voice": voice, "response_format": "wav", "input": text}
+	if rate != 0 {
+		body["speed"] = rate
+	}
+	data, media, status, err := p.post(ctx, "tts", body)
 	s := Speech{Status: status, RequestMS: milliseconds(start)}
 	if err != nil {
 		return s, err
 	}
-	if media != "audio/wav" && media != "audio/x-wav" && media != "audio/wave" && media != "application/octet-stream" {
+	if media != "audio/wav" && media != "audio/x-wav" && media != "audio/wave" && media != "audio/vnd.wave" && media != "application/octet-stream" {
 		return s, errors.New("GPUStack returned an unsupported audio MIME type")
 	}
-	frames, rate, channels, err := wavInfo(data)
+	frames, sampleRate, channels, err := wavInfo(data)
 	if err != nil {
 		return s, err
 	}
-	s.WAV, s.Rate, s.Channels = data, rate, channels
-	s.Duration = float64(frames) / float64(rate)
+	s.WAV, s.Rate, s.Channels = data, sampleRate, channels
+	s.Duration = float64(frames) / float64(sampleRate)
 	if s.Duration <= 0 || s.Duration > 24 {
 		return s, errors.New("synthetic speech exceeded the 24-second audio limit")
 	}
 	return s, nil
 }
 
-func (p *Providers) Speak(ctx context.Context, text string) (Speech, error) {
-	s, err := p.synthesize(ctx, text)
+func (p *Providers) Speak(ctx context.Context, text, voice string) (Speech, error) {
+	return p.speak(ctx, text, voice, 0)
+}
+
+func (p *Providers) SpeakConsultant(ctx context.Context, text, voice string) (Speech, error) {
+	return p.speak(ctx, text, voice, p.config.ConsultantSpeechRate)
+}
+
+func (p *Providers) speak(ctx context.Context, text, voice string, rate float64) (Speech, error) {
+	s, err := p.synthesize(ctx, text, voice, rate)
 	if err != nil {
 		return s, err
 	}
@@ -323,7 +366,7 @@ func (p *Providers) VerifySTT(ctx context.Context, model string) (string, int, f
 	if p.stt == nil {
 		return "", 0, 0, errors.New("STT is not configured")
 	}
-	speech, err := p.synthesize(ctx, "Xin chào. Đây là câu kiểm tra nhận dạng tiếng Việt.")
+	speech, err := p.synthesize(ctx, "Xin chào. Đây là câu kiểm tra nhận dạng tiếng Việt.", p.config.VoiceDefaults.Consultant, 0)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("fixture synthesis: %w", err)
 	}

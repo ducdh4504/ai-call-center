@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import VoiceAgent from './VoiceAgent.svelte'
+  import VoiceProfiles from './VoiceProfiles.svelte'
   import Pagination from './Pagination.svelte'
   import HistoryFilters from './HistoryFilters.svelte'
   import DemoLab from './DemoLab.svelte'
@@ -388,5 +389,5 @@
   </section>
   {#if ['agent','diagnostics'].includes(route)}<VoiceAgent target={routeID} mode={route} models={settings?.models ?? []} />{/if}
   {#if route === 'demo'}<DemoLab />{/if}
-  {#if route === 'settings'}<ProviderPanel /><MCPPanel />{/if}
+  {#if route === 'settings'}<VoiceProfiles /><ProviderPanel /><MCPPanel />{/if}
 </main>

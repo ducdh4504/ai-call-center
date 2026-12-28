@@ -8,12 +8,12 @@
   let { target = '', mode = 'agent', models = [] }: {target?: string; mode?: string; models?: string[]} = $props()
 
   type Component = { model: string; configured: boolean }
-  type Status = { state: string; live: boolean; ari?: string; media?: string; conversation?: string; voice_components?: Record<string, Component> }
+  type Status = { state: string; live: boolean; ari?: string; media?: string; conversation?: string; voice_components?: Record<string, Component>; barge_in_enabled?: boolean }
   type Call = { id: string; caller: string; callee: string; started_ms: number; ended_ms?: number; status: string; recording_ready: boolean; duration_seconds: number }
   type Turn = { turn: number; customer?: string; assistant?: string; customer_at_ms?: number; assistant_at_ms?: number; stt_model?: string; llm_model?: string; tts_model?: string }
   type Event = { event_id: string; turn: number; stage: string; status: string; at_ms: number; elapsed_ms?: number; code?: string; error?: string; metrics: Record<string, string | number | boolean | null> }
-  type Timing = { turn: number; stages_ms: Record<string, number>; speech_end_to_audio_socket_ms?: number; caller_tx_end_to_rtp_receive_ms?: number; failure_stage?: string; error?: string; verified_knowledge?: boolean; mcp_grounding?: string; mcp_fallback?: string }
-  type Diagnostics = { timeline: Event[]; turns: Timing[]; handset_audible_timestamp: string }
+  type Timing = { turn: number; stages_ms: Record<string, number>; speech_end_to_audio_socket_ms?: number; caller_tx_end_to_rtp_receive_ms?: number; failure_stage?: string; error?: string; verified_knowledge?: boolean; mcp_grounding?: string; mcp_fallback?: string; playback_status?: string; requested_voice?: string; interrupted?: boolean }
+  type Diagnostics = { timeline: Event[]; turns: Timing[]; handset_audible_timestamp: string; barge_in_enabled: boolean | null; interruption_count: number }
 
   let status = $state<Status>()
   let calls = $state<Call[]>([])
@@ -46,6 +46,12 @@
   const display = (value?: string) => value ? states[value] ?? value : 'Unavailable'
   const when = (ms: number) => new Date(ms).toLocaleString()
   const elapsed = (ms?: number) => ms === undefined ? 'Unavailable' : ms.toFixed(1) + ' ms'
+  const timingLabels = {
+    vad_ended: 'VAD end delay', stt: 'STT execution', llm: 'Consultation or LLM elapsed',
+    mcp_selection: 'LLM tool selection', mcp_context: 'Context routing or reuse',
+    response_generation: 'Response generation', tts: 'TTS generation', conversion: 'Audio conversion',
+    playback: 'Local playback duration'
+  }
 
   async function read<T>(path: string): Promise<T> {
     const response = await fetch(base + path, { signal: AbortSignal.timeout(7000) })
@@ -124,6 +130,7 @@
       <div><dt>ARI</dt><dd>{display(status?.ari)}</dd></div>
       <div><dt>AudioSocket</dt><dd>{display(status?.media)}</dd></div>
       <div><dt>Conversation readiness</dt><dd>{display(status?.conversation ?? status?.state)}</dd></div>
+      <div><dt>Barge-in</dt><dd>{status?.barge_in_enabled === undefined ? 'Unavailable' : status.barge_in_enabled ? 'Enabled' : 'Disabled'}</dd></div>
       {#each ['stt', 'llm', 'tts'] as role (role)}
         <div><dt>{role.toUpperCase()}</dt><dd>{status?.voice_components?.[role]?.configured ? status.voice_components[role].model : 'Unavailable'}</dd></div>
       {/each}
@@ -166,6 +173,7 @@
               {#if turn.customer}<p><strong>Caller</strong> {turn.customer}</p>{/if}
               {#if turn.customer_at_ms}<p class="subtle">{when(turn.customer_at_ms)} · {turn.stt_model}</p>{/if}
               {#if turn.assistant}<p><strong>AI Voice Agent</strong> {turn.assistant}</p>{/if}
+              {#if diagnostics?.turns.find(item => item.turn === turn.turn)?.interrupted}<p class="subtle">AI response interrupted</p>{/if}
               {#if turn.assistant_at_ms}<p class="subtle">{when(turn.assistant_at_ms)} · {[turn.llm_model, turn.tts_model].filter(Boolean).join(' · ')}</p>{/if}
             </li>
           {/each}
@@ -175,12 +183,18 @@
         {/key}
         {#if diagnostics}
           <h3>Audio pipeline diagnostics</h3>
-          <p class="subtle">Response timing ends at the first non-silent AudioSocket write. Demo RTP timing starts at the end of caller transmission. Handset timing is unavailable.</p>
+          {#if diagnostics.barge_in_enabled !== null}
+            <p class="subtle">Barge-in {diagnostics.barge_in_enabled ? 'enabled' : 'disabled'} · {diagnostics.interruption_count} interruptions</p>
+          {/if}
+          <p class="subtle">Response timing ends at the first non-silent AudioSocket write. Consultation elapsed includes other steps and tool calls can overlap. Demo RTP timing starts at the end of caller transmission. Handset timing is unavailable.</p>
           {#each diagnostics.turns as timing (timing.turn)}
             <details>
               <summary>{timing.turn ? 'Turn ' + timing.turn : 'Greeting and media'}
                 {#if timing.speech_end_to_audio_socket_ms !== undefined} · Response {elapsed(timing.speech_end_to_audio_socket_ms)}{/if}
                 {#if timing.failure_stage} · {timing.failure_stage}: {timing.error || 'Unavailable'}{/if}
+                {#if timing.interrupted} · Interrupted{/if}
+                {#if timing.playback_status && !(timing.interrupted && timing.playback_status === 'interrupted')} · Playback {timing.playback_status}{/if}
+                {#if timing.requested_voice} · {timing.requested_voice}{/if}
                 {#if timing.verified_knowledge} · Matched AAU program fields
                 {:else if timing.mcp_grounding === 'reference_only'} · AAU reference only
                 {:else if timing.verified_knowledge === false && !timing.mcp_grounding} · Historical lookup, grounding unverified
@@ -188,8 +202,10 @@
                 {#if timing.mcp_fallback} · {timing.mcp_fallback.replaceAll('_', ' ')}{/if}
               </summary>
               <dl class="agent-status">
-                {#each ['vad_started','vad_ended','normalization','stt','llm','mcp_selection','mcp_answer','tts','conversion','playback'] as step (step)}
-                  <div><dt>{step.replaceAll('_',' ')}</dt><dd>{elapsed(timing.stages_ms[step])}</dd></div>
+                {#each Object.entries(timingLabels) as [step, label] (step)}
+                  {#if timing.stages_ms[step] !== undefined}
+                    <div><dt>{label}</dt><dd>{elapsed(timing.stages_ms[step])}</dd></div>
+                  {/if}
                 {/each}
                 <div><dt>End of caller transmit to received RTP</dt><dd>{elapsed(timing.caller_tx_end_to_rtp_receive_ms)}</dd></div>
               </dl>
@@ -197,7 +213,7 @@
           {/each}
           <label>Event stage <select bind:value={stage} onchange={() => diagnosticPage(1)}>
             <option value="">All stages</option>
-            {#each ['session','media','vad','normalization','stt','llm','mcp_selection','mcp_answer','mcp_fallback','tts','conversion','playback','artifact','ari'] as name (name)}
+            {#each ['session','media','vad','normalization','stt','llm','llm_inference','mcp_selection','mcp_context','response_generation','mcp_answer','mcp_fallback','tts','conversion','playback','barge_in','artifact','ari'] as name (name)}
               <option value={name}>{name}</option>
             {/each}
           </select></label>

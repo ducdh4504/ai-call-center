@@ -18,7 +18,7 @@ func migrate(db *sql.DB) error {
 	if err = tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 5 {
+	if version > 7 {
 		return fmt.Errorf("unsupported SQLite schema version %d", version)
 	}
 	if version < 2 {
@@ -38,6 +38,16 @@ func migrate(db *sql.DB) error {
 	}
 	if version < 5 {
 		if _, err = tx.Exec(schemaV5); err != nil {
+			return err
+		}
+	}
+	if version < 6 {
+		if _, err = tx.Exec(schemaV6); err != nil {
+			return err
+		}
+	}
+	if version < 7 {
+		if _, err = tx.Exec(schemaV7); err != nil {
 			return err
 		}
 	}

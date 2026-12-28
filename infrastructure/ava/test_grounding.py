@@ -21,6 +21,99 @@ def roadmap(course=COURSE):
 
 
 class GroundingTests(unittest.TestCase):
+    def test_review_price_cannot_be_replaced_by_first_stage_or_roadmap_total(self):
+        record = {**tuition(), "pricing_type": "needs_crm_review",
+                  "primary_fee_spoken": "đóng theo từng chặng, chặng đầu 36 triệu đồng"}
+        self.assertIsNone(grounding.extract_program(grounding.TUITION, record, COURSE))
+        self.assertEqual(grounding.program_failure(grounding.TUITION, record, COURSE), "tuition_needs_review")
+
+    def test_nonsequential_options_and_code_mismatch(self):
+        record = {**roadmap(), "course_code": "TEST", "pricing_type": "single_package",
+                  "is_sequential_roadmap": False, "total_tuition_spoken": "55 triệu đồng"}
+        record["roadmap_stages"][1]["stage_order"] = 1
+        fact = grounding.extract_program(grounding.ROADMAP, record, COURSE, "TEST")
+        self.assertEqual(len(fact.levels), 3)
+        spoken = grounding.render_program([fact], 175)
+        self.assertIn("lựa chọn", spoken)
+        self.assertNotIn("55 triệu", spoken)
+        self.assertIsNone(grounding.extract_program(grounding.ROADMAP, record, COURSE, "OTHER"))
+
+    def test_course_name_echo_cannot_ground_an_unrelated_description(self):
+        course = "Thiết kế nội thất"
+        record = {"status": "ok", "course_name": course, "aspect": "giáo trình",
+                  "attribution": {"verified": True}, "spoken_content": "Thiết kế nội thất tập trung vào kỹ năng pha chế."}
+        # A bare verified flag is insufficient provenance for a course RAG excerpt.
+        self.assertEqual(grounding.course_reference(record, {"course_name": course, "aspect": "giáo trình"}),
+                         ({}, "program_evidence_unverified"))
+    def test_duration_requires_exact_attributed_result_and_a_single_duration(self):
+        record = {"status": "ok", "course_name": COURSE, "aspect": "thời gian học",
+                  "attribution": {"verified": True}, "spoken_content": "Thời lượng học: 6 tháng."}
+        self.assertEqual(grounding.extract_duration([record], COURSE, "thời gian học").duration, "6 tháng")
+        for invalid in ({**record, "course_name": "Chương trình khác"},
+                        {**record, "attribution": {"verified": False}},
+                        {**record, "spoken_content": "Bậc cơ bản học 2 tháng, bậc nâng cao học 3 tháng."}):
+            self.assertIsNone(grounding.extract_duration(invalid, COURSE, "thời gian học"))
+    def test_discovery_projects_ranked_candidates_without_treating_them_as_exact_facts(self):
+        args = {"topic": "Pha chế", "city": "Đà Nẵng"}
+        record = {"status": "ok", **args, "candidates": [
+            {"course": "Pha chế Cà phê", "group_code": "CA"},
+            {"course": "Pha chế Tổng hợp", "group_code": "CB", "tuition_spoken": "50 triệu đồng"},
+        ], "regional_feasibility": [
+            {"course": "Pha chế Cà phê", "group_code": "CA", "declared_in_city": True, "classes": [{"seats": 10}]},
+            {"course": "Pha chế Tổng hợp", "group_code": "OTHER", "declared_in_city": True},
+        ]}
+        self.assertEqual(grounding.consultation_reference(grounding.DISCOVERY, [record], args), {
+            "courses": ["Pha chế Cà phê", "Pha chế Tổng hợp"], "group_codes": {"Pha chế Cà phê": "CA", "Pha chế Tổng hợp": "CB"},
+            "city": "Đà Nẵng", "listed_in_city": ["Pha chế Cà phê"],
+        })
+        self.assertIsNone(grounding.extract_program(grounding.TUITION, [record], "Pha chế Cà phê"))
+        for invalid in (None, [], {"status": "ok", **args}, {**record, "candidates": []},
+                        {**record, "candidates": [{"title": "Tiêu đề tham khảo"}]},
+                        {**record, "ambiguous": True}, {**record, "topic": "Quản trị"},
+                        [record, {"status": "ok"}]):
+            with self.subTest(value=invalid):
+                self.assertEqual(grounding.consultation_reference(grounding.DISCOVERY, invalid, args), {})
+
+    def test_academy_match_and_catalog_project_only_names(self):
+        academy = "Học viện Quản trị"
+        match = {"status": "ok", "matched_academy": {"name": academy, "is_active": True},
+                 "featured_programs": [{"name": "Quản trị Nhà hàng", "tuition_reference": "100 triệu đồng"}]}
+        catalog = {"status": "ok", "academy": academy,
+                   "programs": [{"course_name": "Quản trị Khách sạn", "tuition_spoken": "42 triệu đồng"}]}
+        self.assertEqual(grounding.consultation_reference(grounding.ACADEMY_MATCH, match, {}), {
+            "academy": academy, "courses": ["Quản trị Nhà hàng"],
+        })
+        self.assertEqual(grounding.consultation_reference(grounding.ACADEMY_PROGRAMS, [catalog], {"academy_name": academy}), {
+            "academy": academy, "courses": ["Quản trị Khách sạn"],
+        })
+        self.assertEqual(grounding.consultation_reference(grounding.ACADEMY_PROGRAMS, catalog, {"academy_name": "Khác"}), {})
+        match["matched_academy"]["is_active"] = False
+        self.assertEqual(grounding.consultation_reference(grounding.ACADEMY_MATCH, match, {}), {})
+
+    def test_course_structure_playbook_and_admissions_remain_distinct(self):
+        course = "Kỹ thuật Trang điểm"
+        details = {"status": "ok", "course_name": course, "aspect": "giáo trình",
+                   "spoken_content": "Thực hành tạo nền và phối màu.",
+                   "attribution": {"source": "KB Leaf RAG fixture", "verified": True}}
+        args = {"course_name": course, "aspect": "giáo trình"}
+        projection = grounding.consultation_reference(grounding.COURSE_KNOWLEDGE, details, args)
+        self.assertEqual(projection, {"course": course, "aspect": "giáo trình",
+                                      "excerpt": "Thực hành tạo nền và phối màu."})
+        for mismatch in ({"course_name": COURSE}, {"aspect": "chứng chỉ"}):
+            self.assertEqual(grounding.consultation_reference(grounding.COURSE_KNOWLEDGE, details, {**args, **mismatch}), {})
+        structure = {"status": "ok", "topic_requested": "organization_structure",
+                     "accredited_faculties": [{"name": "Khoa Du lịch"}], "institutional_credentials": []}
+        self.assertEqual(grounding.consultation_reference(grounding.STRUCTURAL_KNOWLEDGE, structure,
+                                                         {"topic": "organization_structure"}), {"faculties": ["Khoa Du lịch"]})
+        self.assertEqual(grounding.consultation_reference(grounding.STRUCTURAL_KNOWLEDGE,
+                                                         {**structure, "status": "empty_for_topic"}, {}), {})
+        playbook = {"status": "ok", "playbooks": [{"content": "Hỏi mục tiêu và kinh nghiệm trước khi tư vấn."}]}
+        self.assertEqual(grounding.consultation_reference(grounding.PLAYBOOKS, playbook, {}),
+                         {"consultation_guidance": ["Hỏi mục tiêu và kinh nghiệm trước khi tư vấn."]})
+        admissions = {"status": "ok", "recommended_classes": [{"branch": "Cơ sở A", "seats_status": "Còn chỗ"}],
+                      "voice_summary": "Có lớp tuần sau.", "attribution": {"verified": True}}
+        self.assertEqual(grounding.consultation_reference(grounding.ADMISSIONS, admissions, {"course_name": course}), {})
+
     def test_negative_empty_and_query_echo_are_not_program_evidence(self):
         for value in (
             {"message": f"Không tìm thấy {COURSE}"},
@@ -43,7 +136,7 @@ class GroundingTests(unittest.TestCase):
         row = tuition("Khóa A", "5000000 đồng")
         self.assertIsNone(grounding.extract_program(grounding.TUITION, row, "Khóa B"))
         evidence = grounding.extract_program(grounding.TUITION, [row], "Khóa A")
-        self.assertEqual(grounding.render_program([evidence], 175), "Khóa A có học phí chuẩn 5 triệu đồng.")
+        self.assertEqual(grounding.render_program([evidence], 175), "Khóa A có học phí chuẩn là 5 triệu đồng.")
 
     def test_multiple_programs_and_conflicting_tuition_abstain(self):
         row_a, row_b = tuition("Khóa A", "5 triệu đồng"), tuition("Khóa B", "8 triệu đồng")

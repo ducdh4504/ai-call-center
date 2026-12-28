@@ -223,7 +223,12 @@ func (s *Server) providerTest(w http.ResponseWriter, r *http.Request) {
 			in.Text = "Xin chào. Đây là bài kiểm tra giọng nói tiếng Việt."
 		}
 		var speech demo.Speech
-		speech, err = p.Speak(ctx, in.Text)
+		profiles, profileErr := p.VoiceProfiles(ctx, s.Pipeline.Store)
+		if profileErr != nil {
+			databaseError(w, profileErr)
+			return
+		}
+		speech, err = p.SpeakConsultant(ctx, in.Text, profiles.Consultant)
 		t.HTTPStatus, t.Elapsed = speech.Status, speech.RequestMS
 		if err == nil {
 			audio, t.MediaType = speech.WAV, "audio/wav"

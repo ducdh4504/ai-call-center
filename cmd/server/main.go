@@ -100,10 +100,16 @@ func run() error {
 	if err != nil || demoSeconds < 60 || demoSeconds > 300 {
 		return errors.New("DEMO_TIMEOUT_SECONDS must be between 60 and 300")
 	}
+	speechRate, err := strconv.ParseFloat(value("TTS_SPEECH_RATE", "1.10"), 64)
+	if err != nil || speechRate == 0 {
+		return errors.New("TTS_SPEECH_RATE must be between 0.5 and 2.0")
+	}
 	models, err := demo.NewProviders(demo.ProviderConfig{STTBase: c.BaseURL, STTPath: c.Path, Language: c.Language, STTModels: c.Models,
 		LLMBase: value("LLM_BASE_URL", c.BaseURL), LLMPath: value("LLM_CHAT_PATH", "/v1/chat/completions"), LLMModel: value("LLM_MODEL_NAME", "ornith-1.5-35b-a3b"),
-		TTSBase: value("TTS_BASE_URL", c.BaseURL), TTSPath: value("TTS_SPEECH_PATH", "/v1/audio/speech"), TTSModel: value("TTS_MODEL_NAME", "kokoro-vietnamese"),
-		Key: c.Key, Timeout: min(c.Timeout, 30*time.Second)})
+		TTSBase: value("TTS_BASE_URL", "http://192.168.1.137"), TTSPath: value("TTS_SPEECH_PATH", "/v1/audio/speech"), TTSModel: value("TTS_MODEL_NAME", "vienue-v3-turbo-enhanced"),
+		VoiceDefaults:        storage.VoiceProfiles{Consultant: os.Getenv("TTS_VOICE"), Customer: os.Getenv("DEMO_CALLER_VOICE")},
+		ConsultantSpeechRate: speechRate,
+		Key:                  c.Key, Timeout: min(c.Timeout, 30*time.Second)})
 	if err != nil {
 		return err
 	}

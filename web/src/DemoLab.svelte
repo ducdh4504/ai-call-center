@@ -4,7 +4,7 @@
 
   type Scenario = { id: string; label: string; messages: string[] | null }
   type Status = { enabled: boolean; scenarios: Scenario[]; asterisk: { state: string }; ava_configured: boolean; contacts: { extension: string; state: string }[]; sip_host: string; sip_port: string }
-  type Run = { id: string; kind: string; status: string; stage: string; error?: string; turn: number; call_id?: string; started_ms: number; ended_ms?: number; evidence: { caller_rtp_frames?: number; receiver_rtp_frames?: number; reply_rtp_frames?: number[]; caller_tx_end_to_rtp_receive_ms?: (number | null)[]; post_call_status?: string } }
+  type Run = { id: string; kind: string; status: string; stage: string; error?: string; turn: number; call_id?: string; started_ms: number; ended_ms?: number; evidence: { caller_rtp_frames?: number; receiver_rtp_frames?: number; reply_rtp_frames?: number[]; caller_tx_end_to_rtp_receive_ms?: (number | null)[]; post_call_status?: string; requested_voice?: string; tts_outcome?: string; tts_http_status?: number } }
   type Timing = { turn: number; stages_ms: Record<string,number>; speech_end_to_audio_socket_ms?: number; error?: string }
   let status = $state<Status>()
   let scenario = $state('single')
@@ -143,6 +143,7 @@
         <p aria-live="polite"><strong>{run.status}</strong> · {run.stage}{run.turn ? ' · Turn ' + run.turn : ''} · {Math.max(0, ((run.ended_ms || now) - run.started_ms) / 1000).toFixed(1)} s</p>
         {#if run.status === 'RUNNING'}<button class="secondary" onclick={cancel} disabled={cancelled}>{cancelled ? 'Cancelling…' : 'Cancel'}</button>{/if}
         {#if run.error}<p class="error">{run.error}</p>{/if}
+        {#if run.evidence.requested_voice}<p class="subtle">Caller voice {run.evidence.requested_voice} · GPUStack {run.evidence.tts_outcome}{run.evidence.tts_http_status ? ' · HTTP ' + run.evidence.tts_http_status : ''}</p>{/if}
         {#if run.evidence.caller_rtp_frames}<p class="subtle">Speech-bearing RTP frames received · Caller {run.evidence.caller_rtp_frames}{run.evidence.receiver_rtp_frames ? ' · Receiver ' + run.evidence.receiver_rtp_frames : ''}</p>{/if}
         {#if run.evidence.post_call_status}<p>Post-call transcription {run.evidence.post_call_status}</p>{/if}
         {#if run.call_id}

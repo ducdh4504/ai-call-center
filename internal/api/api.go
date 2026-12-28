@@ -64,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	s.agentRoutes(routes)
 	s.labRoutes(routes)
 	s.consultationRoutes(routes)
+	s.voiceRoutes(routes)
 	routes.HandleFunc("POST /api/transcriptions/upload", s.upload)
 	routes.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "API route not found") })
 	static := http.FileServer(http.Dir(s.Web))

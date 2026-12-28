@@ -1,8 +1,8 @@
-# AI Call Center v0.4.0
+# AI Call Center v0.4.2
 
 A standalone local prototype for eight human SIP extensions, call recording, and post-call transcription through GPUStack. The Go service uses SQLite and FFmpeg, and the Svelte dashboard shows segment progress, retries, timestamps, versions, and exports. The optional AVA profile adds a Vietnamese voice agent at extension 7000, with live conversation history and per-turn audio diagnostics.
 
-Use **Overview** for service and model status, **Call History** for filters and recordings, **Audio Studio** for uploads, **AI Voice Agent** for conversation history, **Demo Lab** for synthetic SIP/RTP calls, **Diagnostics** for measured turn timings and paginated events, and **Settings** for explicit provider checks.
+Use **Overview** for service and model status, **Call History** for filters and recordings, **Audio Studio** for uploads, **AI Voice Agent** for conversation history and interruption status, **Demo Lab** for synthetic SIP/RTP calls, **Diagnostics** for measured turn timings and paginated events, and **Settings** for voice profiles and provider checks.
 
 ```cmd
 set "DEMO_ENABLED=1"
@@ -13,6 +13,8 @@ start "" "http://127.0.0.1:18080/#demo"
 The lab uses isolated SIP identities 9101 and 9102 and allows one active run. See the [Demo Lab guide](docs/DEMO_LAB.md), [performance benchmark](docs/PERFORMANCE_BENCHMARK.md) and [acceptance results](docs/V031_ACCEPTANCE.md).
 
 Optional AAU consultation mode uses the approved read-only knowledge catalog through the Go MCP gateway. See [configuration and Windows CMD commands](docs/MCP_CONFIGURATION.md), [architecture](docs/MCP_ARCHITECTURE.md), and [v0.4.0 acceptance](docs/MCP_V040_ACCEPTANCE.md).
+
+See the [Voice Agent guide](docs/AI_VOICE_AGENT.md) for voice preview, configuration precedence, interruption behavior, and the current GPUStack preset limitation.
 
 ```mermaid
 flowchart LR
@@ -194,7 +196,7 @@ docker compose -f docker-compose.yml -f docker-compose.ava.yml --profile ava up 
 curl.exe --fail http://127.0.0.1:18080/api/agent/status
 ```
 
-The voice pipeline uses AVA's AudioSocket bridge, WebRTC speech boundaries, conversational STT, Ornith and Kokoro. SQLite schema v3 adds agent calls, turns, and diagnostic events while preserving existing records. The AI call shares its recording ID with Call History. Live conversation messages have their own view beside the post-call transcript. See [voice agent configuration](docs/AI_VOICE_AGENT.md), [diagnostic events and API](docs/AUDIO_PIPELINE_DIAGNOSTICS.md), and the [member demo guide](docs/MEMBER_DEMO_GUIDE.md).
+The voice pipeline uses AVA's AudioSocket bridge, WebRTC speech boundaries, conversational STT, Ornith and GPUStack TTS. SQLite stores agent calls, turns, diagnostic events, and voice profiles. The AI call shares its recording ID with Call History. Live conversation messages have their own view beside the post-call transcript. See [voice agent configuration](docs/AI_VOICE_AGENT.md), [diagnostic events and API](docs/AUDIO_PIPELINE_DIAGNOSTICS.md), and the [member demo guide](docs/MEMBER_DEMO_GUIDE.md).
 
 The Asterisk image uses the bundled PJProject and includes both upstream licenses under `/usr/share/doc`. Its build validates the checksum of the official release. [Asterisk 22.12.0](https://github.com/asterisk/asterisk/releases/tag/22.12.0).
 

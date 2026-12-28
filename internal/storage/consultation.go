@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 )
 
@@ -22,15 +23,21 @@ CREATE TABLE consultation_feedback (
 PRAGMA user_version=5;
 `
 
+const schemaV7 = `
+ALTER TABLE aau_tool_calls ADD COLUMN lookup_json TEXT NOT NULL DEFAULT '';
+PRAGMA user_version=7;
+`
+
 type ToolCall struct {
-	ID      int64    `json:"id"`
-	Turn    int      `json:"turn"`
-	Name    string   `json:"name"`
-	Fields  string   `json:"argument_fields"`
-	Started int64    `json:"started_ms"`
-	Elapsed *float64 `json:"elapsed_ms,omitempty"`
-	Status  string   `json:"status"`
-	Code    string   `json:"code,omitempty"`
+	ID      int64           `json:"id"`
+	Turn    int             `json:"turn"`
+	Name    string          `json:"name"`
+	Fields  string          `json:"argument_fields"`
+	Started int64           `json:"started_ms"`
+	Elapsed *float64        `json:"elapsed_ms,omitempty"`
+	Status  string          `json:"status"`
+	Code    string          `json:"code,omitempty"`
+	Lookup  json.RawMessage `json:"lookup,omitempty"`
 }
 
 func (s *Store) ReserveToolCall(ctx context.Context, id string, turn int, name, fields string, max int, deadline time.Duration) (int64, time.Time, error) {
@@ -51,17 +58,18 @@ func (s *Store) ReserveToolCall(ctx context.Context, id string, turn int, name, 
 	return row, time.UnixMilli(first).Add(deadline), err
 }
 
-func (s *Store) FinishToolCall(ctx context.Context, row int64, elapsed float64, code string) error {
+func (s *Store) FinishToolCall(ctx context.Context, row int64, elapsed float64, code string, lookup []byte) error {
 	status := "completed"
 	if code != "" {
 		status = "failed"
 	}
-	_, err := s.db.ExecContext(ctx, "UPDATE aau_tool_calls SET elapsed_ms=?,status=?,code=? WHERE id=?", elapsed, status, code, row)
+	_, err := s.db.ExecContext(ctx, "UPDATE aau_tool_calls SET elapsed_ms=?,status=?,code=?,lookup_json=? WHERE id=?",
+		elapsed, status, code, string(lookup), row)
 	return err
 }
 
 func (s *Store) ToolCalls(ctx context.Context, id string) ([]ToolCall, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id,turn,name,argument_fields,started_ms,elapsed_ms,status,code FROM aau_tool_calls WHERE call_id=? ORDER BY turn,id LIMIT 200", id)
+	rows, err := s.db.QueryContext(ctx, "SELECT id,turn,name,argument_fields,started_ms,elapsed_ms,status,code,lookup_json FROM aau_tool_calls WHERE call_id=? ORDER BY turn,id LIMIT 200", id)
 	if err != nil {
 		return nil, err
 	}
@@ -69,8 +77,12 @@ func (s *Store) ToolCalls(ctx context.Context, id string) ([]ToolCall, error) {
 	out := []ToolCall{}
 	for rows.Next() {
 		var t ToolCall
-		if err := rows.Scan(&t.ID, &t.Turn, &t.Name, &t.Fields, &t.Started, &t.Elapsed, &t.Status, &t.Code); err != nil {
+		var lookup string
+		if err := rows.Scan(&t.ID, &t.Turn, &t.Name, &t.Fields, &t.Started, &t.Elapsed, &t.Status, &t.Code, &lookup); err != nil {
 			return nil, err
+		}
+		if json.Valid([]byte(lookup)) {
+			t.Lookup = json.RawMessage(lookup)
 		}
 		out = append(out, t)
 	}

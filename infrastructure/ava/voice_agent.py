@@ -20,7 +20,7 @@ from src import consultation
 STAGES = {
     "stt": ("STT_BASE_URL", "STT_TRANSCRIBE_PATH", "/v1/audio/transcriptions", "AVA_STT_MODEL", "viegem-asr"),
     "llm": ("LLM_BASE_URL", "LLM_CHAT_PATH", "/v1/chat/completions", "LLM_MODEL_NAME", "ornith-1.5-35b-a3b"),
-    "tts": ("TTS_BASE_URL", "TTS_SPEECH_PATH", "/v1/audio/speech", "TTS_MODEL_NAME", "kokoro-vietnamese"),
+    "tts": ("TTS_BASE_URL", "TTS_SPEECH_PATH", "/v1/audio/speech", "TTS_MODEL_NAME", "vienue-v3-turbo-enhanced"),
 }
 RATE = 16000
 FRAME = 640  # 20 ms of mono PCM16
@@ -43,9 +43,16 @@ def setting(name, default, low, high):
     return number
 
 
+def speech_rate():
+    rate = float(os.getenv("TTS_SPEECH_RATE") or "1.10")
+    if not 0.5 <= rate <= 2.0:
+        raise ValueError("Invalid TTS_SPEECH_RATE")
+    return rate
+
+
 def endpoint(stage):
     base_key, path_key, default_path, model_key, default_model = STAGES[stage]
-    base = os.getenv(base_key) or os.getenv("STT_BASE_URL", "")
+    base = os.getenv(base_key) or ("http://192.168.1.137" if stage == "tts" else os.getenv("STT_BASE_URL", ""))
     path = os.getenv(path_key) or default_path
     parsed = urlsplit(base)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.query or parsed.fragment:
@@ -61,11 +68,15 @@ def configured(stage):
         if not os.getenv("STT_API_KEY"):
             return False
         if stage == "stt":
-            setting("AVA_VAD_END_MS", 650, 200, 2500)
+            setting("AVA_VAD_END_MS", 500, 200, 2500)
             setting("AVA_MAX_UTTERANCE_MS", 12000, 1000, 28000)
             setting("AVA_VAD_MIN_MS", 200, 80, 1000)
-        if stage == "tts" and (not shutil.which("ffmpeg") or os.getenv("TTS_RESPONSE_FORMAT", "wav") not in ("wav", "mp3")):
-            return False
+            if events.barge_enabled():
+                barge_thresholds()
+        if stage == "tts":
+            speech_rate()
+            if not shutil.which("ffmpeg") or os.getenv("TTS_RESPONSE_FORMAT", "wav") not in ("wav", "mp3"):
+                return False
         setting("AVA_REQUEST_TIMEOUT_SECONDS", 20, 2, 90)
     except ValueError:
         return False
@@ -122,7 +133,7 @@ class GPUStackComponent:
         if self.client:
             await self.client.close()
 
-    async def post(self, call_id, model, release_on_error=True, **kwargs):
+    async def post(self, call_id, model, release_on_error=True, diagnostic=None, **kwargs):
         url, _ = endpoint(self.stage)
         key = os.getenv("STT_API_KEY", "")
         start = time.monotonic()
@@ -142,6 +153,18 @@ class GPUStackComponent:
                     data.extend(piece)
                     if len(data) > cap:
                         raise ProviderError("response_limit", "GPUStack response exceeded the configured size bound.", status)
+                if events.obsolete():
+                    raise asyncio.CancelledError
+                if self.stage == "llm" and not release_on_error:
+                    request = kwargs.get("json") or {}
+                    requested = request.get("chat_template_kwargs", {}).get("enable_thinking") is False
+                    payload = parse_json(data)
+                    choices = payload.get("choices")
+                    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+                    observed = bool(message.get("reasoning_content") or message.get("reasoning")) if isinstance(message, dict) else None
+                    events.emit(call_id, "llm_inference", "completed", elapsed=time.monotonic()-start,
+                                inference_mode="non_thinking_requested" if requested else "provider_default",
+                                reasoning_returned=observed, inference_purpose="tool_selection" if request.get("tools") else "response")
                 return bytes(data), response.content_type, status, time.monotonic()-start
         except (aiohttp.ClientError, TimeoutError, ProviderError) as exc:
             code = exc.code if isinstance(exc, ProviderError) else ("timeout" if isinstance(exc, TimeoutError) else "network")
@@ -150,7 +173,7 @@ class GPUStackComponent:
             )
             event_stage = self.stage if release_on_error else "mcp_selection"
             events.emit(call_id, event_stage, "failed", elapsed=time.monotonic()-start,
-                        code=code, message=message, http_status=status, model=model)
+                        code=code, message=message, http_status=status, model=model, **(diagnostic or {}))
             if release_on_error:
                 release(call_id)
             return None
@@ -158,7 +181,7 @@ class GPUStackComponent:
 
 def release(call_id):
     call = events.calls.get(call_id)
-    if call:
+    if call and not events.obsolete():
         call.busy = False
         call.hold_until = time.monotonic() + 0.25
 
@@ -229,8 +252,10 @@ class GPUStackLLM(GPUStackComponent, LLMComponent):
         if consultation.enabled():
             started = time.monotonic()
             text = await consultation.answer(self, call_id, model, messages, transcript, parse_json, final_content, contains_key)
+            call = events.calls.get(call_id)
             events.emit(call_id, "llm", "completed", elapsed=time.monotonic()-started, model=model,
-                        text_available=True, context_messages=len(messages)-2, assistant=text)
+                        text_available=True, context_messages=len(messages)-2,
+                        **({"assistant": text} if call and call.dialog is None else {}))
             return text
         result = await self.post(call_id, model, json={"model": model, "messages": messages})
         if result is None:
@@ -243,8 +268,11 @@ class GPUStackLLM(GPUStackComponent, LLMComponent):
                         model=model, http_status=status, text_available=False)
             release(call_id)
             return ""
+        call = events.calls.get(call_id)
+        events.emit(call_id, "response_generation", "completed", elapsed=elapsed)
         events.emit(call_id, "llm", "completed", elapsed=elapsed, model=model, http_status=status,
-                    text_available=True, context_messages=len(messages)-2, assistant=text)
+                    text_available=True, context_messages=len(messages)-2,
+                    **({"assistant": text} if call and call.dialog is None else {}))
         return text
 
 
@@ -284,14 +312,62 @@ async def convert_playback(source, kind):
 
 
 class GPUStackTTS(GPUStackComponent, TTSComponent):
+    def __init__(self, key, options):
+        super().__init__(key, options)
+        self.voice = None
+        self.profile_loaded = False
+
+    async def open_call(self, call_id, options):
+        if self.client and not self.client.closed:
+            return
+        await super().open_call(call_id, options)
+        if self.profile_loaded:
+            return
+        self.profile_loaded = True
+        token = os.getenv("AVA_EVENT_TOKEN", "")
+        if not token:
+            self.voice = os.getenv("TTS_VOICE") or "Mai Anh"
+            return
+        try:
+            async with self.client.get(
+                "http://app:8080/api/internal/voice/profile",
+                headers={"Authorization": f"Bearer {token}", "Host": "localhost"},
+                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=2),
+            ) as response:
+                if response.status == 200:
+                    voice = (await response.json()).get("voice")
+                    if isinstance(voice, str) and 0 < len(voice) <= 64:
+                        self.voice = voice
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            pass
+
     async def synthesize(self, call_id, text, options):
         _, model = endpoint("tts")
+        configured_voice = self.voice or os.getenv("TTS_VOICE") or "Mai Anh"
+        diagnostic = dict(provider="GPUStack", configured_voice=configured_voice)
+        if self.voice is None:
+            events.emit(call_id, "tts", "failed", code="profile_unavailable",
+                        message="The call's saved voice profile could not be loaded.", model=model, **diagnostic)
+            release(call_id)
+            return
         if not text or len(text) > MAX_REPLY or HIDDEN.search(text) or contains_key(text):
-            events.emit(call_id, "tts", "failed", code="unsafe_text", message="No usable customer-facing text.", model=model)
+            events.emit(call_id, "tts", "failed", code="unsafe_text", message="No usable customer-facing text.",
+                        model=model, **diagnostic)
             release(call_id)
             return
         requested = os.getenv("TTS_RESPONSE_FORMAT", "wav")
-        result = await self.post(call_id, model, json={"model": model, "input": text, "response_format": requested})
+        try:
+            rate = speech_rate()
+        except ValueError:
+            events.emit(call_id, "tts", "failed", code="invalid_speech_rate", message="Invalid TTS_SPEECH_RATE.",
+                        model=model, **diagnostic)
+            release(call_id)
+            return
+        diagnostic["requested_voice"] = self.voice
+        diagnostic["speech_rate"] = rate
+        result = await self.post(call_id, model, diagnostic=diagnostic,
+                                 json={"model": model, "voice": self.voice, "input": text,
+                                       "response_format": requested, "speed": rate})
         if result is None:
             return
         audio, media, status, elapsed = result
@@ -300,12 +376,12 @@ class GPUStackTTS(GPUStackComponent, TTSComponent):
             kind, metadata = source_format(audio, media, requested)
         except (ValueError, wave.Error, EOFError):
             events.emit(call_id, "tts", "failed", elapsed=elapsed, code="invalid_audio",
-                        message="Kokoro returned invalid or unsupported speech bytes.",
-                        http_status=status, model=model, media_type=media)
+                        message="GPUStack returned invalid or unsupported speech bytes.",
+                        http_status=status, model=model, media_type=media, **diagnostic)
             release(call_id)
             return
         events.emit(call_id, "tts", "completed", elapsed=elapsed, model=model, http_status=status,
-                    media_type=media, format=kind, bytes=len(audio), **metadata)
+                    media_type=media, format=kind, bytes=len(audio), **metadata, **diagnostic)
         events.artifact(call_id, f"tts.{kind}", audio)
         try:
             pcm = await convert_playback(audio, kind)
@@ -315,25 +391,34 @@ class GPUStackTTS(GPUStackComponent, TTSComponent):
             release(call_id)
             return
         call = events.calls.get(call_id)
-        if not call:
+        if not call or events.obsolete():
             return
         call.expected_samples = len(pcm)//2
+        call.playback_turn = call.turn
+        call.playback_result = ""
         events.emit(call_id, "conversion", "completed", elapsed=time.monotonic()-start,
                     source=kind, target="PCM signed 16-bit LE", sample_rate=8000, channels=1,
                     duration_ms=round(len(pcm)/16), samples=len(pcm)//2,
-                    **({"assistant": text} if call.turn == 0 else {}))
+                    **({"assistant": text} if call.turn == 0 and call.dialog is None else {}))
         events.artifact(call_id, "playback.wav", wav_bytes(pcm, 8000))
         for i in range(0, len(pcm), 1600):
             yield pcm[i:i+1600]
 
 
-async def utterances(queue, process_audio, call_id, notify):
+def barge_thresholds():
+    return (setting("BARGE_IN_MIN_SPEECH_MS", 240, 120, 400),
+            setting("BARGE_IN_MIN_RMS", 450, 100, 6000))
+
+
+async def utterances(queue, process_audio, call_id, notify, dialog=None):
     """Frame AVA's normalized inbound queue using the pinned WebRTC VAD."""
     detector = webrtcvad.Vad(2)
-    end_ms = setting("AVA_VAD_END_MS", 650, 200, 2500)
+    end_ms = setting("AVA_VAD_END_MS", 500, 200, 2500)
     minimum = setting("AVA_VAD_MIN_MS", 200, 80, 1000)
     maximum = setting("AVA_MAX_UTTERANCE_MS", 12000, 1000, 28000)
-    pre = deque(maxlen=8)
+    confirm_ms, overlap_rms = barge_thresholds() if dialog else (0, 100)
+    confirm_frames = (max(minimum, confirm_ms)+19)//20
+    pre = deque(maxlen=max(20, confirm_frames) if dialog else 8)
     current = bytearray()
     remainder = bytearray()
     consecutive = voiced = 0
@@ -384,7 +469,7 @@ async def utterances(queue, process_audio, call_id, notify):
                 events.emit(call_id, "vad", "interrupted", code="media_ended")
             return
         call = events.calls.get(call_id)
-        if not call or call.busy or time.monotonic() < call.hold_until:
+        if not call or (dialog is None and (call.busy or time.monotonic() < call.hold_until)):
             remainder.clear()
             pre.clear()
             consecutive = 0
@@ -394,17 +479,24 @@ async def utterances(queue, process_audio, call_id, notify):
             pcm = bytes(remainder[:FRAME])
             del remainder[:FRAME]
             now = time.monotonic()
-            speech = audioop.rms(pcm, 2) > 100 and detector.is_speech(pcm, RATE)
+            overlapping = not current and dialog is not None and dialog.responding
+            rms = audioop.rms(pcm, 2)
+            speech = rms > (overlap_rms if overlapping else 100) and detector.is_speech(pcm, RATE)
+            echo = speech and dialog is not None and dialog.echo.matches(pcm)
+            if echo:
+                speech = False
             if not current:
-                pre.append(pcm)
+                pre.append(bytes(FRAME) if echo else pcm)
                 if speech and consecutive == 0:
                     onset = now
                 consecutive = consecutive + 1 if speech else 0
-                if consecutive < 3:
+                if consecutive < (confirm_frames if overlapping else 3):
                     if now - last_idle > 15:
                         events.emit(call_id, "vad", "rejected", code="no_speech", silence_timeout_ms=end_ms)
                         last_idle = now
                     continue
+                if overlapping:
+                    dialog.interrupt()
                 call.turn += 1
                 current.extend(b"".join(pre))
                 voiced = consecutive
@@ -421,7 +513,7 @@ async def utterances(queue, process_audio, call_id, notify):
                 last_voice = now
             if (now-last_voice)*1000 >= end_ms:
                 await finish("silence")
-                if call.busy:
+                if dialog is None and call.busy:
                     remainder.clear()
                     break
 

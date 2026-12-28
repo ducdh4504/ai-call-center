@@ -41,7 +41,7 @@ services:
       retries: 4
 
   app:
-    image: ai-call-center-app:0.4.0
+    image: ai-call-center-app:0.4.2
     build: .
     init: true
     restart: unless-stopped
@@ -77,6 +77,10 @@ services:
       AAU_MCP_TURN_SECONDS: ${AAU_MCP_TURN_SECONDS:-22}
       AAU_MCP_MAX_CALLS: ${AAU_MCP_MAX_CALLS:-3}
       AAU_MCP_MAX_RESULT_BYTES: ${AAU_MCP_MAX_RESULT_BYTES:-32768}
+      AAU_MCP_CACHE_ENTRIES: ${AAU_MCP_CACHE_ENTRIES:-128}
+      AAU_MCP_REFERENCE_TTL_SECONDS: ${AAU_MCP_REFERENCE_TTL_SECONDS:-300}
+      AAU_MCP_ROADMAP_TTL_SECONDS: ${AAU_MCP_ROADMAP_TTL_SECONDS:-120}
+      AAU_MCP_TUITION_TTL_SECONDS: ${AAU_MCP_TUITION_TTL_SECONDS:-30}
       OPS_LOCAL_FEEDBACK_ENABLED: ${OPS_LOCAL_FEEDBACK_ENABLED:-false}
       SIP_ADVERTISE_IP: ${SIP_ADVERTISE_IP:-127.0.0.1}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
@@ -84,7 +88,10 @@ services:
       LLM_MODEL_NAME: ${LLM_MODEL_NAME:-ornith-1.5-35b-a3b}
       TTS_BASE_URL: ${TTS_BASE_URL:-}
       TTS_SPEECH_PATH: ${TTS_SPEECH_PATH:-/v1/audio/speech}
-      TTS_MODEL_NAME: ${TTS_MODEL_NAME:-kokoro-vietnamese}
+      TTS_MODEL_NAME: ${TTS_MODEL_NAME:-vienue-v3-turbo-enhanced}
+      TTS_VOICE: "${TTS_VOICE:-Mai Anh}"
+      TTS_SPEECH_RATE: "${TTS_SPEECH_RATE:-1.10}"
+      DEMO_CALLER_VOICE: "${DEMO_CALLER_VOICE:-Minh Quân}"
     ports:
       - "127.0.0.1:${APP_PORT:-18080}:8080"
     volumes:

@@ -8,7 +8,7 @@ services:
       AVA_EVENT_TOKEN: ${AVA_EVENT_TOKEN:-${ARI_AVA_PASSWORD:-}}
   ava:
     profiles: [ava]
-    image: ai-call-center-ava:7.6.3-v0.4.0
+    image: ai-call-center-ava:7.6.3-v0.4.2
     build: ./infrastructure/ava
     init: true
     restart: unless-stopped
@@ -30,13 +30,19 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_CHAT_PATH: ${LLM_CHAT_PATH:-/v1/chat/completions}
       LLM_MODEL_NAME: ${LLM_MODEL_NAME:-ornith-1.5-35b-a3b}
+      AVA_LLM_NON_THINKING: "${AVA_LLM_NON_THINKING:-false}"
       TTS_BASE_URL: ${TTS_BASE_URL:-}
       TTS_SPEECH_PATH: ${TTS_SPEECH_PATH:-/v1/audio/speech}
-      TTS_MODEL_NAME: ${TTS_MODEL_NAME:-kokoro-vietnamese}
+      TTS_MODEL_NAME: ${TTS_MODEL_NAME:-vienue-v3-turbo-enhanced}
+      TTS_VOICE: "${TTS_VOICE:-Mai Anh}"
+      TTS_SPEECH_RATE: "${TTS_SPEECH_RATE:-1.10}"
       TTS_RESPONSE_FORMAT: ${TTS_RESPONSE_FORMAT:-wav}
       AVA_REQUEST_TIMEOUT_SECONDS: ${AVA_REQUEST_TIMEOUT_SECONDS:-20}
-      AVA_VAD_END_MS: ${AVA_VAD_END_MS:-650}
+      AVA_VAD_END_MS: ${AVA_VAD_END_MS:-500}
       AVA_VAD_MIN_MS: ${AVA_VAD_MIN_MS:-200}
+      BARGE_IN_ENABLED: "${BARGE_IN_ENABLED:-false}"
+      BARGE_IN_MIN_SPEECH_MS: ${BARGE_IN_MIN_SPEECH_MS:-240}
+      BARGE_IN_MIN_RMS: ${BARGE_IN_MIN_RMS:-450}
       AVA_MAX_UTTERANCE_MS: ${AVA_MAX_UTTERANCE_MS:-12000}
       AVA_GREETING: ${AVA_GREETING:-}
       AVA_SYSTEM_PROMPT: ${AVA_SYSTEM_PROMPT:-}

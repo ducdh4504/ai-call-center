@@ -92,9 +92,14 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 		Verified   *bool              `json:"verified_knowledge,omitempty"`
 		Grounding  string             `json:"mcp_grounding,omitempty"`
 		Fallback   string             `json:"mcp_fallback,omitempty"`
+		Playback   string             `json:"playback_status,omitempty"`
+		Voice      string             `json:"requested_voice,omitempty"`
+		BargeIn    bool               `json:"interrupted,omitempty"`
 	}
 	indices := map[int]int{}
 	summary := []turnSummary{}
+	var bargeEnabled *bool
+	interruptions := 0
 	for _, event := range items {
 		i, found := indices[event.Turn]
 		if !found {
@@ -103,6 +108,27 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 			summary = append(summary, turnSummary{Turn: event.Turn, StagesMS: make(map[string]float64)})
 		}
 		entry := &summary[i]
+		if event.Stage == "session" && event.Status == "started" {
+			var metrics struct {
+				Enabled *bool `json:"barge_in_enabled"`
+			}
+			_ = json.Unmarshal(event.Metrics, &metrics)
+			bargeEnabled = metrics.Enabled
+		}
+		if event.Stage == "barge_in" && event.Code == "speech_detected" {
+			interruptions++
+			entry.BargeIn = true
+		}
+		if event.Stage == "playback" && event.Status != "saved" {
+			entry.Playback = event.Status
+		}
+		if event.Stage == "tts" {
+			var metrics struct {
+				Voice string `json:"requested_voice"`
+			}
+			_ = json.Unmarshal(event.Metrics, &metrics)
+			entry.Voice = metrics.Voice
+		}
 		if event.Elapsed != nil {
 			if event.Stage == "playback" && event.Status == "started" {
 				entry.ResponseMS = event.Elapsed
@@ -151,7 +177,7 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 		items = nil
 	}
 	jsonResponse(w, 200, map[string]any{"timeline": items, "turns": summary,
-		"handset_audible_timestamp": "UNAVAILABLE"})
+		"handset_audible_timestamp": "UNAVAILABLE", "barge_in_enabled": bargeEnabled, "interruption_count": interruptions})
 }
 
 func (s *Server) agentExport(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +230,7 @@ func (s *Server) agentExport(w http.ResponseWriter, r *http.Request) {
 }
 
 var eventCode = regexp.MustCompile("^[a-zA-Z0-9_-]{0,64}$")
-var stages = []string{"session", "media", "vad", "normalization", "stt", "llm", "tts", "conversion", "playback", "artifact", "ari", "mcp_selection", "mcp_answer", "mcp_fallback"}
+var stages = []string{"session", "media", "vad", "normalization", "stt", "llm", "llm_inference", "tts", "conversion", "playback", "barge_in", "artifact", "ari", "mcp_selection", "mcp_context", "response_generation", "mcp_answer", "mcp_fallback"}
 var eventStatuses = []string{"started", "received", "observed", "ended", "disconnected", "interrupted", "completed", "failed", "empty", "rejected", "limited", "saved"}
 
 func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
@@ -244,11 +270,17 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 	if event.Stage == "conversion" && event.Status == "completed" && event.Turn == 0 {
 		turn.Assistant, turn.AssistantAt = assistant, event.At
 	}
+	if event.Stage == "playback" && event.Status == "saved" && event.Code == "delivered_response" {
+		turn.Assistant, turn.AssistantAt = assistant, event.At
+	}
 
 	safe := make(map[string]json.RawMessage)
 	for _, key := range []string{"model", "http_status", "text_available", "context_messages", "transport", "codec", "sample_rate", "channels", "bytes", "duration_ms", "peak_frame_rms",
 		"silence_timeout_ms", "reason", "voiced_ms", "limit_ms", "source", "target", "input_duration_ms", "output_duration_ms", "samples",
-		"media_type", "format", "source_rate", "source_channels", "source_bits", "source_duration_ms", "sent_samples", "clock", "artifact", "selected_tools"} {
+		"media_type", "format", "source_rate", "source_channels", "source_bits", "source_duration_ms", "sent_samples", "clock", "artifact", "selected_tools",
+		"configured_voice", "requested_voice", "provider", "speech_rate", "barge_in_enabled", "interruption_count",
+		"inference_mode", "reasoning_returned", "inference_purpose",
+		"speech_detected_at_ms", "playback_stopped_at_ms", "interrupted_turn"} {
 		if raw := metrics[key]; len(raw) > 0 && len(raw) < 256 && raw[0] != '{' && raw[0] != '[' {
 			safe[key] = raw
 		}

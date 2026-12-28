@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -131,7 +132,11 @@ func (s *Server) aauCall(w http.ResponseWriter, r *http.Request) {
 	code := aau.ErrorCode(err)
 	done, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()
-	if writeErr := db.FinishToolCall(done, row, elapsed, code); writeErr != nil {
+	var lookup []byte
+	if out.Lookup != nil {
+		lookup, _ = json.Marshal(out.Lookup)
+	}
+	if writeErr := db.FinishToolCall(done, row, elapsed, code, lookup); writeErr != nil {
 		databaseError(w, writeErr)
 		return
 	}

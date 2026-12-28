@@ -47,22 +47,46 @@ func TestProviderChatKeepsOnlyFinalContent(t *testing.T) {
 	}
 }
 
-func TestKokoroRejectsInvalidWAVAndDoesNotSendVoice(t *testing.T) {
-	p, err := NewProviders(ProviderConfig{TTSBase: "http://provider.test", TTSPath: "/v1/audio/speech", TTSModel: "kokoro-test", Key: "mock-test-key", Timeout: time.Second})
+func TestTTSRejectsInvalidWAVAndSendsCustomerVoice(t *testing.T) {
+	p, err := NewProviders(ProviderConfig{TTSBase: "http://provider.test", TTSPath: "/v1/audio/speech", TTSModel: "vienue-test", Key: "mock-test-key", Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.http.Transport = responseStub(func(req *http.Request) *http.Response {
 		var input map[string]string
-		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input["model"] != "kokoro-test" || input["response_format"] != "wav" ||
-			input["input"] != "Xin chào" || len(input) != 3 {
-			t.Errorf("unexpected Kokoro request: %v", input)
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input["model"] != "vienue-test" || input["response_format"] != "wav" ||
+			input["input"] != "Xin chào" || input["voice"] != "Minh Quân" || len(input) != 4 {
+			t.Errorf("unexpected GPUStack request: %v", input)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"audio/wav"}},
 			Body: io.NopCloser(strings.NewReader("not audio"))}
 	})
-	speech, err := p.Speak(context.Background(), "Xin chào")
+	speech, err := p.Speak(context.Background(), "Xin chào", p.config.VoiceDefaults.Customer)
 	if err == nil || speech.Status != http.StatusOK || len(speech.PCMU) != 0 {
 		t.Fatalf("malformed WAV was accepted: %d %v", speech.Status, err)
+	}
+}
+
+func TestPreviewUsesNativeSpeedOnlyForConsultant(t *testing.T) {
+	p, err := NewProviders(ProviderConfig{TTSBase: "http://provider.test", TTSPath: "/v1/audio/speech",
+		TTSModel: "vienue-test", Key: "mock-test-key", Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, customer := range []bool{false, true} {
+		p.http.Transport = responseStub(func(req *http.Request) *http.Response {
+			var input map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+				t.Error(err)
+			}
+			speed, present := input["speed"]
+			if input["voice"] != "Mai Anh" || customer && present || !customer && speed != 1.10 {
+				t.Errorf("unexpected preview request for customer=%t: %v", customer, input)
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(""))}
+		})
+		if _, err := p.Preview(context.Background(), "Mai Anh", customer); err == nil {
+			t.Fatal("provider error was ignored")
+		}
 	}
 }

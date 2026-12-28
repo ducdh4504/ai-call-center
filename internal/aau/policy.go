@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -200,6 +201,10 @@ func boundedTree(v any, depth, nodes int) bool {
 }
 
 func normalize(raw json.RawMessage, secret string, maxBytes int) (Result, error) {
+	return normalizeTool("", raw, secret, maxBytes)
+}
+
+func normalizeTool(name string, raw json.RawMessage, secret string, maxBytes int) (Result, error) {
 	var reply struct {
 		IsError    bool
 		Structured json.RawMessage `json:"structuredContent"`
@@ -233,17 +238,31 @@ func normalize(raw json.RawMessage, secret string, maxBytes int) (Result, error)
 		}
 		value = parts
 	}
-	if !boundedTree(value, 10, 1000) {
+	if name == roadmapTool {
+		if !boundedTree(value, 18, 16000) {
+			return Result{}, oversized
+		}
+		var err error
+		value, err = projectRoadmap(value)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	projectedNodes := 1000
+	if name == roadmapTool {
+		projectedNodes = 1800
+	}
+	if !boundedTree(value, 10, projectedNodes) {
 		return Result{}, oversized
 	}
 	if rows, ok := value.([]any); ok {
 		for _, row := range rows {
 			if failedResult(row) {
-				return Result{}, failure("tool_error")
+				return Result{}, toolResultError(name, row)
 			}
 		}
 	} else if failedResult(value) {
-		return Result{}, failure("tool_error")
+		return Result{}, toolResultError(name, value)
 	}
 	value = redact(value, secret)
 	switch v := value.(type) {
@@ -260,6 +279,20 @@ func normalize(raw json.RawMessage, secret string, maxBytes int) (Result, error)
 		return Result{}, oversized
 	}
 	return Result{Content: value}, nil
+}
+
+func toolResultError(name string, value any) error {
+	if name == "aau_lookup_tuition" || name == roadmapTool || name == "aau_query_course_knowledge" {
+		row, _ := value.(map[string]any)
+		if row["ambiguous"] == true || row["status"] == "ambiguous" || row["status"] == "ambiguous_match" ||
+			row["status"] == "multiple_matches" {
+			return failure("program_or_level_ambiguous")
+		}
+		if name == "aau_lookup_tuition" && row["status"] == "needs_crm_review" {
+			return failure("tuition_needs_review")
+		}
+	}
+	return failure("tool_error")
 }
 
 func failedResult(value any) bool {
@@ -334,6 +367,12 @@ func redact(value any, secret string) any {
 				strings.Contains(compact, "credential") || strings.Contains(compact, "apikey") || strings.Contains(compact, "password") ||
 				strings.Contains(compact, "authorization") || strings.Contains(compact, "endpoint") || strings.Contains(compact, "secret") {
 				continue
+			}
+			if stamp, ok := item.(string); compact == "timestamp" && ok && (secret == "" || !strings.Contains(stamp, secret)) {
+				if _, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+					fields[key] = stamp
+					continue
+				}
 			}
 			if safe := redact(item, secret); safe != nil {
 				fields[key] = safe

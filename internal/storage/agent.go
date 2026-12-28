@@ -117,7 +117,7 @@ func (s *Store) AddAgentEvent(ctx context.Context, e AgentEvent, turn AgentTurn)
 			return err
 		}
 	}
-	if turn.Customer != "" || turn.Assistant != "" || turn.TTS != "" {
+	if turn.Customer != "" || turn.Assistant != "" || turn.LLM != "" || turn.TTS != "" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO agent_turns(call_id,turn,customer,assistant,customer_at_ms,assistant_at_ms,stt_model,llm_model,tts_model)
 			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(call_id,turn) DO UPDATE SET
 			customer=COALESCE(NULLIF(excluded.customer,''),agent_turns.customer),
