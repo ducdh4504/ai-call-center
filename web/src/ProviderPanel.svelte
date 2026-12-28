@@ -14,7 +14,11 @@
   async function load(probe = false) {
     if (probe) running = 'reach'
     try {
-      models = await api<Model[]>('/api/providers', probe ? { method: 'POST' } : undefined, 14000)
+      models = await api<Model[]>(
+        probe ? '/api/providers/reachability' : '/api/providers',
+        probe ? { method: 'POST' } : undefined,
+        14000
+      )
       error = ''
     } catch (failure) { error = detail(failure) }
     finally { loaded = true; if (probe) running = '' }
