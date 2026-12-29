@@ -16,6 +16,7 @@ import webrtcvad
 from src.pipelines.base import STTComponent, LLMComponent, TTSComponent
 from src import voice_events as events
 from src import consultation
+from src.skill_snapshot import cache as skill_cache
 
 STAGES = {
     "stt": ("STT_BASE_URL", "STT_TRANSCRIBE_PATH", "/v1/audio/transcriptions", "AVA_STT_MODEL", "viegem-asr"),
@@ -125,6 +126,8 @@ class GPUStackComponent:
                 "details": {"check": "configuration"}}
 
     async def open_call(self, _call_id, _options):
+        if self.stage == "llm" and consultation.enabled():
+            skill_cache.start()
         self.client = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=setting("AVA_REQUEST_TIMEOUT_SECONDS", 20, 2, 90)),
         )
@@ -519,6 +522,8 @@ async def utterances(queue, process_audio, call_id, notify, dialog=None):
 
 
 def register(orchestrator):
+    if consultation.enabled():
+        skill_cache.start()
     orchestrator.register_factory("gpustack_stt", GPUStackSTT)
     orchestrator.register_factory("gpustack_llm", GPUStackLLM)
     orchestrator.register_factory("gpustack_tts", GPUStackTTS)

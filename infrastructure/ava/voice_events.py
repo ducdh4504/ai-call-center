@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import time
+from typing import Callable, NamedTuple
 import uuid
 
 import aiohttp
@@ -32,6 +33,13 @@ def obsolete():
     return call is None or call.generation != generation
 
 
+class ConsultationPublication(NamedTuple):
+    turn: int
+    generation: int
+    context: object
+    trusted: Callable[[], bool]
+
+
 @dataclass
 class Call:
     caller: str
@@ -49,7 +57,7 @@ class Call:
     hold_until: float = 0
     consultation_task: asyncio.Task | None = None
     consultation_context: object | None = None
-    consultation_pending: tuple[int, int, object] | None = None
+    consultation_pending: ConsultationPublication | None = None
     generation: int = 0
     interruption_turn: int = -1
     dialog: object | None = None
@@ -169,9 +177,9 @@ def playback_end(call_id, reason):
             status, code = "failed", "no_audio_delivery"
         call.playback_result = status
         pending = call.consultation_pending
-        if pending and pending[0] == call.playback_turn:
-            if status == "completed" and pending[:2] == (call.turn, call.generation):
-                call.consultation_context = pending[2]
+        if pending and pending.turn == call.playback_turn:
+            if status == "completed" and pending.generation == call.generation and pending.turn == call.turn and pending.trusted():
+                call.consultation_context = pending.context
             call.consultation_pending = None
         emit(call_id, "playback", status,
              elapsed=time.monotonic()-call.started if call.started else None, code=code,

@@ -125,7 +125,7 @@ func TestNormalizeRejectsUnsuccessfulToolPayloads(t *testing.T) {
 		`{"structuredContent":{"status":"ok","ambiguous":true}}`,
 		`{"content":[{"type":"text","text":"{\"success\":false,\"course_name\":\"Khóa A\"}"}]}`,
 	} {
-		if result, err := normalize(json.RawMessage(input), "", 4096); ErrorCode(err) != "tool_error" || result.Content != nil {
+		if result, err := normalizeTool("", json.RawMessage(input), "", 4096); ErrorCode(err) != "tool_error" || result.Content != nil {
 			t.Fatalf("negative result survived: %v", err)
 		}
 	}

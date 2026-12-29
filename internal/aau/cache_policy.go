@@ -36,10 +36,8 @@ func positiveRecord(r map[string]any, permitCandidates bool) bool {
 	if failedResult(r) {
 		return false
 	}
-	for _, key := range []string{"ok", "success", "found", "matched", "verified"} {
-		if r[key] == false {
-			return false
-		}
+	if r["verified"] == false {
+		return false
 	}
 	for _, key := range []string{"error", "errors", "isError", "ambiguous", "matches", "alternatives", "candidates"} {
 		if key == "candidates" && permitCandidates {
@@ -91,8 +89,21 @@ func cacheableResult(name string, args map[string]any, value any) bool {
 	case "aau_match_academy_by_goal":
 		academy, _ := record["matched_academy"].(map[string]any)
 		return academy["is_active"] == true && publicName(academy["name"])
-	case "aau_query_course_knowledge":
-		return matchingName(record["course_name"], args["course_name"]) && usableText(record["spoken_content"])
+	case courseKnowledgeTool:
+		// Standard results can contain both curated and pending blocks. AVA
+		// checks each fact; cache only exact requests with suitable evidence.
+		canonical, _ := record["canonical"].(map[string]any)
+		anchor, _ := record["crm_anchor"].(map[string]any)
+		if !(matchingName(record["course"], args["course_name"]) ||
+			args["group_code"] != nil && args["group_code"] == anchor["group_code"] ||
+			args["course_code"] != nil && args["course_code"] == record["course_code"]) {
+			return false
+		}
+		aspects, _ := record["aspects_requested"].([]any)
+		if len(aspects) != 1 || !matchingName(aspects[0], args["aspect"]) || !publicName(canonical["name"]) {
+			return false
+		}
+		return standardKnowledgeCacheable(record, args["aspect"])
 	case "aau_query_structural_knowledge":
 		if args["topic"] != nil && record["topic_requested"] != nil && args["topic"] != record["topic_requested"] {
 			return false
@@ -118,16 +129,18 @@ func cacheableResult(name string, args map[string]any, value any) bool {
 // Only cache the exact name-based, affirmative subset AVA can speak. AVA still
 // applies its own full grounding checks on every result, including cache hits.
 func cacheableProgram(name string, args, record map[string]any) bool {
-	if record["status"] != "ok" || !verifiedRecord(record) ||
-		(record["pricing_type"] != "single_package" && record["pricing_type"] != "sequential_roadmap") {
+	if !verifiedRecord(record) {
 		return false
 	}
-	for _, key := range []string{"message", "reason", "detail", "programs", "courses", "results"} {
+	for _, key := range []string{"programs", "courses", "results"} {
 		if record[key] != nil {
 			return false
 		}
 	}
 	if name == "aau_lookup_tuition" {
+		if record["pricing_type"] != "single_package" && record["pricing_type"] != "sequential_roadmap" {
+			return false
+		}
 		amount, _ := record["primary_fee_spoken"].(string)
 		if args["level_name"] != nil || record["level_name"] != nil {
 			return false
@@ -144,25 +157,47 @@ func cacheableProgram(name string, args, record map[string]any) bool {
 	matched := matchingName(record["course_name"], target) ||
 		(target != nil && (target == record["course_code"] || target == record["group_code"]) && publicName(record["course_name"]))
 	sequential, modeKnown := record["is_sequential_roadmap"].(bool)
-	if !matched || !modeKnown || len(stages) == 0 || len(stages) > 96 {
+	if !matched || !modeKnown || len(stages) == 0 || len(stages) > 96 ||
+		sequential && record["pricing_type"] == "elective_modules" {
 		return false
 	}
-	seen := make(map[string]bool, len(stages))
+	seen := make(map[string]string, len(stages))
+	codes := make(map[string]bool, len(stages))
 	last := 0
 	for _, stage := range stages {
 		row, _ := stage.(map[string]any)
 		number, _ := row["stage_order"].(json.Number)
 		order, err := strconv.Atoi(string(number))
 		name, _ := row["stage_name"].(string)
-		if err != nil || order < 1 || sequential && order <= last || !validLevelName(name) {
+		if err != nil || order < 1 || sequential && order <= last || !validLevelName(name) || !positiveRecord(row, false) {
 			return false
 		}
 		label := strings.Join(strings.FieldsFunc(strings.ToLower(name),
 			func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }), " ")
-		if seen[label] {
+		code, _ := row["stage_code"].(string)
+		if code == "" {
+			code, _ = row["level_code"].(string)
+		}
+		previous, repeated := seen[label]
+		if (code != "" && codes[code]) || (repeated && (sequential || code == "" || previous == "")) {
 			return false
 		}
-		seen[label], last = true, order
+		seen[label], codes[code], last = code, true, order
 	}
 	return true
+}
+
+func standardKnowledgeCacheable(record map[string]any, aspect any) bool {
+	// Match the scopes that AVA recognizes. Other standard responses can
+	// include useful metadata, but remain misses until validated.
+	switch aspect {
+	case "thời gian học":
+		facts, _ := record["quotable_facts"].(map[string]any)
+		_, estimateKnown := facts["duration_hint_estimated"].(bool)
+		return facts["curation_level"] == "advisor_approved" && estimateKnown && usableText(facts["duration_hint"])
+	case "chứng chỉ", "văn bằng":
+		return hasReferenceRows(record, "level_certificates", "certificate_name", usableText)
+	default:
+		return false
+	}
 }

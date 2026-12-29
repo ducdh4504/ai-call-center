@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"ai-call-center/internal/aau"
+	"ai-call-center/internal/agentskills"
 	"ai-call-center/internal/storage"
 )
 
@@ -23,6 +24,7 @@ func (s *Server) consultationRoutes(r *http.ServeMux) {
 	r.HandleFunc("POST /api/aau/verify", s.aauVerify)
 	r.HandleFunc("GET /api/internal/aau/tools", s.aauTools)
 	r.HandleFunc("POST /api/internal/aau/call", s.aauCall)
+	r.HandleFunc("GET /api/internal/agent/skills", s.agentSkills)
 	r.HandleFunc("GET /api/agent/calls/{id}/consultation", s.consultation)
 	r.HandleFunc("POST /api/agent/calls/{id}/feedback", s.saveFeedback)
 }
@@ -76,11 +78,18 @@ func (s *Server) aauVerify(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]any{"status": s.AAU.Status(), "tools": s.AAU.Tools(), "feedback_enabled": s.FeedbackEnabled})
 }
 
-func (s *Server) privateAAU(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) privateAgent(w http.ResponseWriter, r *http.Request) bool {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || len(s.AgentToken) < 16 || subtle.ConstantTimeCompare([]byte(s.AgentToken), []byte(token)) != 1 ||
 		r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
 		fail(w, 401, "internal AAU authorization required")
+		return false
+	}
+	return true
+}
+
+func (s *Server) privateAAU(w http.ResponseWriter, r *http.Request) bool {
+	if !s.privateAgent(w, r) {
 		return false
 	}
 	if s.AAU == nil || !s.AAU.Status().Configured {
@@ -88,6 +97,19 @@ func (s *Server) privateAAU(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+func (s *Server) agentSkills(w http.ResponseWriter, r *http.Request) {
+	if !s.privateAgent(w, r) {
+		return
+	}
+	snapshot, err := agentskills.Default()
+	if err != nil {
+		fail(w, http.StatusGone, "skill_snapshot_invalid")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	jsonResponse(w, http.StatusOK, snapshot)
 }
 
 func (s *Server) aauTools(w http.ResponseWriter, r *http.Request) {

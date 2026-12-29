@@ -16,6 +16,8 @@ AAU_MCP_MAX_RESULT_BYTES=32768
 
 The deadline covers consultation orchestration and excludes STT, synthesis and media playback. The Go gateway uses up to four concurrent upstream tool operations. Its discovery loop runs every two minutes with a five-minute catalog validity bound. The UI check is a fixed public academy lookup. Separate statuses distinguish reachable, authenticated, discovered and read-only inference verified. With the MCP flag unset or false, the general-purpose pipeline continues. Feedback has an independent flag.
 
+Provider mode is selected by the reviewed tool policy and is not configurable by caller or model arguments. Course knowledge requests standard mode when the schema supports it. Other tools retain their advertised voice or default mode. Cache keys include the effective mode. Keep the existing local model, voice and barge-in flags enabled when recreating the application services. Compare resolved Compose settings with the running services first, especially if they were started with shell-specific overrides.
+
 For an already running Asterisk and LAN stack, run from Windows CMD.
 
 ```cmd

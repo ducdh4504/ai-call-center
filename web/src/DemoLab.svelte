@@ -110,7 +110,7 @@
         {/each}
         {#if scenario === 'custom'}
           <div class="download-actions">
-            <button class="secondary" type="button" disabled={messages.length >= 3} onclick={() => { messages = [...messages, ''] }}>Add turn</button>
+            <button class="secondary" type="button" disabled={messages.length >= 10} onclick={() => { messages = [...messages, ''] }}>Add turn</button>
             <button class="secondary" type="button" disabled={messages.length <= 1} onclick={() => { messages = messages.slice(0, -1) }}>Remove last turn</button>
           </div>
         {/if}

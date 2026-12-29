@@ -38,6 +38,19 @@ class GroundingTests(unittest.TestCase):
         self.assertNotIn("55 triệu", spoken)
         self.assertIsNone(grounding.extract_program(grounding.ROADMAP, record, COURSE, "OTHER"))
 
+    def test_elective_distinct_codes_allow_duplicate_names_and_punctuation(self):
+        record = {**roadmap(), "pricing_type": "elective_modules", "is_sequential_roadmap": False}
+        record["roadmap_stages"] = [
+            {"stage_order": 1, "stage_name": "Chuyên đề: Cà phê máy, Trà", "stage_code": "01"},
+            {"stage_order": 1, "stage_name": "Chuyên đề: Cà phê máy, Trà", "stage_code": "02"},
+            {"stage_order": 1, "stage_name": "Let's Learn", "stage_code": "03"},
+        ]
+        fact = grounding.extract_program(grounding.ROADMAP, record, COURSE)
+        self.assertEqual(len(fact.levels), 3)
+        spoken = grounding.render_program([fact], 175)
+        self.assertEqual(spoken.count("Cà phê máy, Trà"), 1)
+        self.assertIn("Let's Learn", spoken)
+
     def test_course_name_echo_cannot_ground_an_unrelated_description(self):
         course = "Thiết kế nội thất"
         record = {"status": "ok", "course_name": course, "aspect": "giáo trình",
@@ -53,6 +66,36 @@ class GroundingTests(unittest.TestCase):
                         {**record, "attribution": {"verified": False}},
                         {**record, "spoken_content": "Bậc cơ bản học 2 tháng, bậc nâng cao học 3 tháng."}):
             self.assertIsNone(grounding.extract_duration(invalid, COURSE, "thời gian học"))
+    def test_standard_duration_preserves_estimate_and_scope(self):
+        aspect = "thời gian học"
+        record = {
+            "status": "success", "course": COURSE, "canonical": {"name": COURSE, "code": "FIX"},
+            "aspects_requested": [aspect],
+            "quotable_facts": {"curation_level": "advisor_approved", "duration_hint_estimated": True,
+                              "duration_hint": "48 buổi (trọn khóa 2 cấp độ, chưa tính thời gian chờ khai giảng giữa các cấp độ); ví dụ"},
+            "full_program": {"available": True, "program_name": COURSE, "program_code": "FIX",
+                             "total_sessions": 48, "total_sessions_estimated": True, "total_hours": 144},
+        }
+        result = grounding.extract_duration(record, COURSE, aspect, "FIX")
+        self.assertEqual(result.duration, "khoảng 48 buổi, tương đương 144 giờ, chưa tính thời gian chờ giữa các cấp độ")
+        self.assertIsNone(grounding.extract_duration(record, COURSE, aspect, "OTHER"))
+        record["full_program"]["total_sessions"] = 72
+        self.assertIsNone(grounding.extract_duration(record, COURSE, aspect, "FIX"))
+
+    def test_curated_leaf_needs_program_scope_and_requested_aspect(self):
+        args = {"aspect": "giáo trình"}
+        record = {"status": "ok", "course": COURSE, "canonical": {"name": COURSE, "code": "FIX"},
+                  "aspects_requested": ["giáo trình"], "blocks": [
+            {"aspect": "curriculum", "source": "manual_editor", "curation_status": "advisor_curated",
+             "tier": "TIER_3_DETAIL", "excerpt": "Học phần khác có 2 bài tập."},
+            {"aspect": "curriculum", "source": "manual_editor", "curation_status": "advisor_curated",
+             "tier": "TIER_2_PROGRAM", "excerpt": "Học viên làm 3 bài thực hành tạo hình."},
+        ]}
+        reference, failure = grounding.course_reference(record, args, COURSE, "FIX")
+        self.assertFalse(failure)
+        self.assertEqual(reference["excerpts"], ("Học viên làm 3 bài thực hành tạo hình.",))
+        self.assertFalse(grounding.course_reference(record, {"aspect": "chứng chỉ"}, COURSE, "FIX")[0])
+
     def test_discovery_projects_ranked_candidates_without_treating_them_as_exact_facts(self):
         args = {"topic": "Pha chế", "city": "Đà Nẵng"}
         record = {"status": "ok", **args, "candidates": [

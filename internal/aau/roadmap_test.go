@@ -21,9 +21,13 @@ func TestGatewayProjectsLargeRoadmapWithoutDroppingLevels(t *testing.T) {
 				stages[i] = map[string]any{"stage_order": 1, "stage_name": fmt.Sprintf("Chương trình_Học phần %d", i+1),
 					"stage_code": fmt.Sprintf("MOD%d", i+1), "sessions": 10, "extended_context": strings.Repeat("d", 1200)}
 			}
-			stages[17]["stage_name"] = "Chương trình_Chuyên đề: cơ bản"
+			stages[17]["stage_name"] = "Chương trình_Chuyên đề: thực hành, Let's Learn"
+			stages[17]["certificate_name"] = "Chứng chỉ thực hành"
+			stages[17]["sessions_basis"] = "crm_class"
+			stages[17]["session_id"] = "private-session"
 			body, _ := json.Marshal(map[string]any{"status": "ok", "course_name": "Chương trình", "course_code": "CT",
-				"pricing_type": "single_package", "is_sequential_roadmap": false, "roadmap_stages": stages,
+				"total_sessions": 10,
+				"pricing_type":   "single_package", "is_sequential_roadmap": false, "roadmap_stages": stages,
 				"kb_pathways": []string{strings.Repeat("d", 4000)}, "attribution": map[string]any{
 					"verified": true, "timestamp": "2026-12-28T08:13:10.433Z", "source": "catalog fixture"}})
 			text, _ := json.Marshal(string(body))
@@ -45,6 +49,11 @@ func TestGatewayProjectsLargeRoadmapWithoutDroppingLevels(t *testing.T) {
 		record := result.Content.(map[string]any)
 		stages := record["roadmap_stages"].([]any)
 		if len(stages) != 32 || stages[31].(map[string]any)["stage_code"] != "MOD32" ||
+			record["total_sessions"] != json.Number("10") ||
+			stages[17].(map[string]any)["sessions"] != json.Number("10") ||
+			stages[17].(map[string]any)["sessions_basis"] != "crm_class" ||
+			stages[17].(map[string]any)["certificate_name"] != "Chứng chỉ thực hành" ||
+			stages[17].(map[string]any)["session_id"] != nil ||
 			record["kb_pathways"] != nil || stages[0].(map[string]any)["extended_context"] != nil ||
 			record["attribution"].(map[string]any)["timestamp"] != "2026-12-28T08:13:10.433Z" {
 			t.Fatal("projection lost required fields or kept irrelevant data")

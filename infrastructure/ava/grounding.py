@@ -1,4 +1,4 @@
-"""Parse affirmative AAU voice results and render program facts without an LLM."""
+"""Validate bounded AAU evidence and render exact program facts."""
 from dataclasses import dataclass
 import re
 import unicodedata
@@ -15,6 +15,7 @@ STRUCTURAL_KNOWLEDGE = "aau_query_structural_knowledge"
 PLAYBOOKS = "aau_query_consult_playbooks"
 
 PRICING_TYPES = {"single_package", "sequential_roadmap"}
+SUCCESS = {"ok", "success"}
 BAD_MESSAGE = re.compile(
     r"\b(?:không (?:tìm thấy|có dữ liệu|xác minh)|chưa (?:tìm thấy|có dữ liệu|xác minh)|"
     r"no (?:match|results?)|not found|ambiguous|error|lỗi)\b", re.I
@@ -23,7 +24,7 @@ BAD_MESSAGE = re.compile(
 # without inferring values from installments, stage fees or fallback text.
 SPOKEN_VND = re.compile(r"(?:(?P<millions>[1-9][0-9]{0,2}) triệu(?: (?P<thousands>[1-9][0-9]{0,2}) nghìn)?|(?P<only_thousands>[1-9][0-9]{0,2}) nghìn) (?:đồng|vnd)", re.I)
 INTEGER_VND = re.compile(r"(?P<amount>[1-9][0-9]{0,8}|[1-9][0-9]{0,2}(?:\.[0-9]{3}){1,2}) (?:đồng|vnd)", re.I)
-LABEL = re.compile(r"[\w][\w .&+()/–-]{1,92}\Z")
+LABEL = re.compile(r"[\w][\w .&+()/–'’-]{1,92}\Z")
 UNSAFE_LABEL = re.compile(r"khuyến mãi|giảm giá|chỗ trống|sĩ số|chi nhánh|https?://|ignore|bỏ qua|học phí", re.I)
 
 
@@ -49,7 +50,7 @@ def fact_identity(value, course, code="", level=""):
     if (record.get("status") in ("ambiguous", "ambiguous_match", "multiple_matches")
             or any(record.get(key) for key in ("ambiguous", "candidates", "matches", "alternatives", "programs", "courses", "results"))):
         return None, "program_or_level_ambiguous"
-    if not read_record(value) or record.get("status") != "ok":
+    if not read_record(value) or record.get("status") not in SUCCESS:
         return None, "program_evidence_unverified"
     returned_codes = {program_code(record.get(key)).upper() for key in ("course_code", "group_code")} - {""}
     if not same_label(record.get("course_name"), course) or (code and returned_codes and code.upper() not in returned_codes):
@@ -78,22 +79,54 @@ def program_failure(tool, value, course, code="", level=""):
     return "program_evidence_unverified"
 
 
-def extract_duration(value, requested_course, aspect, code=""):
+def extract_duration(value, requested_course, aspect, code="", level=""):
+    standard = standard_course(value, requested_course, aspect, code)
+    if standard:
+        program = standard_program(standard, requested_course, require_total=not level)
+        if level:
+            matches = [row for row in rows(program, "levels") if same_level(row.get("name"), level)]
+            if len(matches) != 1:
+                return None
+            row = matches[0]
+            basis = row.get("sessions_basis")
+            summary = session_duration(row.get("sessions"), row.get("hours"), basis, level)
+            return ProgramEvidence(requested_course, duration=summary) if summary else None
+        facts = standard.get("quotable_facts")
+        facts = facts if isinstance(facts, dict) else {}
+        estimated = facts.get("duration_hint_estimated")
+        hint = facts.get("duration_hint")
+        if facts.get("curation_level") != "advisor_approved" or type(estimated) is not bool or not isinstance(hint, str):
+            return None
+        # The first clause is the program total. The following clauses are
+        # schedule examples; retain the scope of the total without quoting them.
+        match = re.fullmatch(r"([1-9][0-9]{0,3}) buổi(?: \(trọn khóa(?: [1-9][0-9]? cấp độ)?"
+                             r"(, chưa tính thời gian chờ khai giảng giữa các cấp độ)?\))?",
+                             hint.split(";", 1)[0].strip(), re.I)
+        if not match or program and (program.get("total_sessions") != int(match[1]) or
+                                     program.get("total_sessions_estimated") is not estimated):
+            return None
+        summary = ("khoảng " if estimated else "") + f"{match[1]} buổi"
+        if program and type(program.get("total_hours")) is int and program["total_hours"] > 0:
+            summary += f", tương đương {program['total_hours']} giờ"
+        if match[2]:
+            summary += ", chưa tính thời gian chờ giữa các cấp độ"
+        return ProgramEvidence(requested_course, duration=summary)
+    if level:
+        return None
     record, _ = fact_identity(value, requested_course, code)
     if not record:
         return None
-    source = record.get("attribution")
     content = record.get("spoken_content")
-    if not isinstance(source, dict) or source.get("verified") is not True or not isinstance(content, str):
+    if not isinstance(content, str):
         return None
     if not same_label(record.get("aspect"), aspect) or len(content) > 175:
         return None
     # Accept a single explicit duration, not a curriculum paragraph, timetable, or stage-level duration.
     match = re.fullmatch(r"(?:Thời (?:gian|lượng) (?:học|đào tạo)(?: của khóa học)?(?: là)?[: ]+)?"
                          r"((?:[1-9][0-9]{0,2}|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười) "
-                         r"(?:buổi|giờ|ngày|tuần|tháng|năm)(?: học)?)\.?", content.strip(), re.I)
+                         r"(?:buổi|giờ|ngày|tuần|tháng|năm)(?: học)?)(?: \((trọn khóa)\))?\.?", content.strip(), re.I)
     if match:
-        return ProgramEvidence(public_label(record["course_name"]), duration=match[1])
+        return ProgramEvidence(public_label(record["course_name"]), duration=match[1] + (" cho trọn khóa" if match[2] else ""))
     return None
 
 
@@ -117,7 +150,7 @@ def rejected_result(record):
         return True
     if any(record.get(key) for key in ("error", "errors", "isError", "ambiguous", "candidates", "matches", "alternatives")):
         return True
-    if "status" in record and record["status"] != "ok":
+    if "status" in record and record["status"] not in ("ok", "success"):
         return True
     return any(isinstance(record.get(key), str) and BAD_MESSAGE.search(record[key])
                for key in ("message", "reason", "detail"))
@@ -145,29 +178,23 @@ def extract_program(tool, value, requested_course, code="", level=""):
     record, _ = fact_identity(value, requested_course, code, level)
     if not record or tool not in {TUITION, ROADMAP}:
         return None
-    if any(record.get(key) for key in ("message", "reason", "detail", "programs", "courses", "results")):
-        return None
-    provenance = record.get("attribution")
-    if not isinstance(provenance, dict) or provenance.get("verified") is not True:
-        return None
     canonical = public_label(record.get("course_name"))
-    requested = public_label(requested_course)
-    if not canonical or not requested or program_key(canonical) != program_key(requested):
-        return None
-    if record.get("pricing_type") not in PRICING_TYPES:
-        return None
     if tool == TUITION:
+        if record.get("pricing_type") not in PRICING_TYPES:
+            return None
         amount = amount_vnd(record.get("primary_fee_spoken"))
         return ProgramEvidence(canonical, tuition_vnd=amount, code=program_code(record.get("course_code")),
                                priced_level=level) if amount else None
 
     stages = record.get("roadmap_stages")
     sequential = record.get("is_sequential_roadmap")
-    if type(sequential) is not bool or not isinstance(stages, list) or not 1 <= len(stages) <= 96:
+    if (type(sequential) is not bool or not isinstance(stages, list) or not 1 <= len(stages) <= 96
+            or sequential and record.get("pricing_type") == "elective_modules"):
         return None
     labels = []
     levels = []
-    seen = set()
+    seen = {}
+    codes = set()
     last_order = 0
     for stage in stages:
         if not isinstance(stage, dict) or rejected_result(stage) or type(stage.get("stage_order")) is not int:
@@ -179,26 +206,35 @@ def extract_program(tool, value, requested_course, code="", level=""):
         last_order = order
         raw_label = stage.get("stage_name")
         label = (" ".join(raw_label.replace("_", " ").split())
-                 if isinstance(raw_label, str) and public_label(raw_label.replace(":", " ")) else None)
-        if not label or program_key(label) in seen:
+                 if isinstance(raw_label, str) and public_label(raw_label.replace(":", " ").replace(",", " ")) else None)
+        identifier = program_code(stage.get("stage_code") or stage.get("level_code"))
+        if not label or identifier and identifier in codes:
             return None
-        seen.add(program_key(label))
+        key = program_key(label)
+        if key in seen and (sequential or not identifier or not seen[key]):
+            return None
+        seen[key] = identifier
+        codes.add(identifier)
         labels.append(label)
-        levels.append((label, program_code(stage.get("stage_code") or stage.get("level_code"))))
+        levels.append((label, identifier))
     return ProgramEvidence(canonical, stages=tuple(labels) if sequential else (),
                            code=program_code(record.get("course_code")), levels=tuple(levels))
 
 
 def render_program(evidence, limit):
+    return render_program_details(evidence, limit)[0]
+
+
+def render_program_details(evidence, limit, omit_options=()):
     if not evidence or len({program_key(item.course) for item in evidence}) != 1:
-        return ""
+        return "", ()
     amounts = {item.tuition_vnd for item in evidence if item.tuition_vnd is not None}
     roadmaps = {item.stages for item in evidence if item.stages}
     durations = {item.duration for item in evidence if item.duration}
     options = {item.levels for item in evidence if item.levels and not item.stages}
     codes = {item.code for item in evidence if item.code}
     if max(len(amounts), len(roadmaps), len(durations), len(codes), len(options)) > 1 or not (amounts or roadmaps or durations or options):
-        return ""
+        return "", ()
     course = evidence[0].course
     text = course if program_key(course).startswith(("khóa ", "chương trình ")) else f"Khóa {course}"
     if amounts:
@@ -219,18 +255,102 @@ def render_program(evidence, limit):
         expanded = prefix + " gồm " + listed + "."
         shortened = prefix + " bắt đầu từ " + names[0] + "."
         text = expanded if len(expanded) <= limit else shortened
+    spoken = ()
     if options:
-        labels = next(iter(options))
-        prefix = text + " Có các lựa chọn như " if amounts or durations else text + " có các lựa chọn như "
+        labels = list(dict.fromkeys(label for label, _ in next(iter(options)) if label not in omit_options))[:2]
+        if not labels:
+            note = "Em đã nêu hết các lựa chọn trong danh mục này."
+            text = f"{text} {note}" if amounts or durations else note
+            return (text, ()) if len(text) <= limit else ("", ())
+        if len(labels) == 1 and same_label(labels[0], course):
+            note = "Danh mục ghi nhận khóa này dưới dạng một lựa chọn."
+            text = f"{text} {note}" if amounts or durations else note
+            return (text, tuple(labels)) if len(text) <= limit else ("", ())
+        qualifier = "lựa chọn khác như " if omit_options else "lựa chọn như "
+        prefix = text + (" Có các " if amounts or durations else " có các ") + qualifier
         choices = [re.sub(r"^" + re.escape(course) + r"\s+", "", label, count=1, flags=re.I)
-                   for label, _ in labels[:2]]
-        expanded = prefix + " và ".join(choices) + "."
-        text = expanded if len(expanded) <= limit else prefix + choices[0] + "."
-    return text if len(text) <= limit else ""
+                   for label in labels]
+        while choices and len(prefix + " và ".join(choices) + ".") > limit:
+            choices.pop()
+        if choices:
+            text = prefix + " và ".join(choices) + "."
+            spoken = tuple(labels[:len(choices)])
+        elif not (amounts or durations):
+            return "", ()
+    return (text, spoken) if len(text) <= limit else ("", ())
 
 
 def same_label(left, right):
     return bool(public_label(left) and public_label(right) and program_key(left) == program_key(right))
+
+
+def same_level(left, right):
+    return isinstance(left, str) and isinstance(right, str) and same_label(
+        left.replace(":", " ").replace(",", " "), right.replace(":", " ").replace(",", " "))
+
+
+def standard_course(value, course, aspect, code):
+    record = read_record(value)
+    if not record or record.get("status") not in SUCCESS or not isinstance(record.get("canonical"), dict):
+        return None
+    canonical = record["canonical"]
+    anchor = record.get("crm_anchor")
+    anchor = anchor if isinstance(anchor, dict) else {}
+    if not any(same_label(name, course) for name in
+               (record.get("course"), canonical.get("name"), canonical.get("canonical_name_vi"), anchor.get("group_name"))):
+        return None
+    # A mode-specific code must be returned explicitly. A CRM group anchor
+    # alone cannot substitute for a different canonical code.
+    returned = program_code(canonical.get("code"))
+    if code and (not returned or returned.upper() != code.upper()):
+        return None
+    aspects = record.get("aspects_requested")
+    if not isinstance(aspects, list) or len(aspects) != 1 or not same_label(aspects[0], aspect):
+        return None
+    return record
+
+
+def standard_program(record, course, *, require_total=True):
+    program = record.get("full_program")
+    code = program_code(record["canonical"].get("code"))
+    if (isinstance(program, dict) and (not require_total or program.get("available") is True) and code
+            and program_code(program.get("program_code")).upper() == code.upper()
+            and same_label(program.get("program_name"), course)):
+        return program
+    return {}
+
+
+def session_duration(sessions, hours, basis, level):
+    if type(sessions) is not int or sessions < 1 or basis not in ("crm_class", "program_ratio", "hours_default"):
+        return ""
+    text = ("khoảng " if basis != "crm_class" else "") + f"{sessions} buổi cho học phần {level}"
+    if type(hours) is int and hours > 0:
+        text += f", tương đương {hours} giờ"
+    return text
+
+
+def certificate_reference(record, course, level):
+    matrix = [row for row in rows(record, "level_certificates") if row.get("source") == "crm"]
+    if level:
+        matches = [row for row in matrix if same_level(row.get("level_name"), level)]
+        if len(matches) == 1 and (name := reference_text(matches[0].get("certificate_name"))):
+            return f"Chứng chỉ của học phần {level} là {name}."
+        return ""
+    cert = read_record(record.get("certificate"))
+    if not cert or cert.get("status") not in SUCCESS or cert.get("curation_level") != "crm_verified" or cert.get("is_template") is not False:
+        return ""
+    leaf = cert.get("certificate_leaf")
+    name = reference_text(leaf.get("text")) if isinstance(leaf, dict) else ""
+    if not name:
+        return ""
+    if same_label(cert.get("course"), course):
+        return f"Chứng chỉ của khóa này là {name}."
+    levels = rows(standard_program(record, course), "levels")
+    if (levels and same_level(cert.get("course"), levels[-1].get("name"))
+            and any(same_level(row.get("level_name"), cert.get("course"))
+                    and row.get("certificate_name") == name for row in matrix)):
+        return f"Ở học phần cuối, chứng chỉ được ghi là {name}."
+    return ""
 
 
 def rows(record, key):
@@ -253,12 +373,53 @@ def reference_text(value):
     return ""
 
 
-def course_reference(value, args, course="", code=""):
+def curriculum_excerpts(record, course, level):
+    target = level or course
+    for row in rows(record, "blocks"):
+        if (row.get("aspect") != "curriculum" or row.get("curation_status") != "advisor_curated"
+                or row.get("source") not in ("advisor_curated", "manual_editor")):
+            continue
+        text = reference_text(row.get("excerpt"))
+        if not text:
+            continue
+        title = row.get("title")
+        subject = re.sub(r"^\[[^\]]+\]\s*", "", title) if isinstance(title, str) else ""
+        if row.get("tier") == "TIER_2_PROGRAM" and not level:
+            yield text
+            continue
+        if row.get("tier") != "TIER_3_DETAIL":
+            continue
+        if level and not same_level(subject, target):
+            continue
+        # An L4 detail block can describe a single module. Only use it for a
+        # program when its title or its own opening sentence names the program.
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            sentence = re.sub(r"^(?:Nội dung:\s*)?[-·]\s*", "", sentence, flags=re.I)
+            if not sentence.endswith(".") or "..." in sentence:
+                continue
+            if (not level and f" {program_key(target)} " in f" {program_key(sentence)} ") or (
+                    same_level(subject, target) and sentence.startswith(("Chương trình ", "Khóa học ", "Học viên "))):
+                yield sentence
+
+
+def course_reference(value, args, course="", code="", level=""):
     course = course or args.get("course_name")
+    aspect = args.get("aspect")
+    standard = standard_course(value, course, aspect, code)
+    if standard:
+        if aspect in ("chứng chỉ", "văn bằng"):
+            if text := certificate_reference(standard, course, level):
+                return {"course": course, "aspect": aspect, "verified_text": text}, ""
+        elif aspect in ("giáo trình", "nội dung học", "nội dung khóa học"):
+            excerpts = tuple(dict.fromkeys(curriculum_excerpts(standard, course, level)))
+            if excerpts:
+                return {"course": course, "aspect": aspect, "excerpts": excerpts[:4]}, ""
+        return {}, "course_evidence_unrelated"
+    if level:
+        return {}, "program_evidence_unverified"
     record, failure = fact_identity(value, course, code)
     if failure:
         return {}, failure
-    aspect = args.get("aspect")
     if not same_label(record.get("aspect"), aspect):
         return {}, "course_evidence_unrelated"
     content = reference_text(record.get("spoken_content"))

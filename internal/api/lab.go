@@ -65,7 +65,7 @@ func (s *Server) labRun(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, run)
 }
 func decodeLab(w http.ResponseWriter, r *http.Request, target any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	d.DisallowUnknownFields()
 	if err := d.Decode(target); err != nil || d.Decode(new(any)) != io.EOF {
 		fail(w, 400, "invalid request JSON")

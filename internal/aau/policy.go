@@ -51,6 +51,7 @@ type tool struct {
 	schema     *jsonschema.Schema
 	fields     map[string]any
 	voice      bool
+	standard   bool
 	limit      bool
 }
 
@@ -126,7 +127,8 @@ func compileTool(r remoteTool) (tool, bool) {
 	if len(required) > 0 {
 		params["required"] = required
 	}
-	return tool{descriptor: Descriptor{r.Name, p.description, params}, schema: schema, fields: fields, voice: voice, limit: limit}, true
+	return tool{descriptor: Descriptor{r.Name, p.description, params}, schema: schema, fields: fields,
+		voice: voice, standard: r.Name == courseKnowledgeTool, limit: limit}, true
 }
 
 var enumToken = regexp.MustCompile(`^[A-Za-z0-9_-]{1,48}$`)
@@ -150,7 +152,7 @@ func (t tool) arguments(input map[string]any, secret string) (map[string]any, er
 		out[key] = strings.TrimSpace(text)
 	}
 	if t.voice {
-		out["voice_mode"] = true
+		out["voice_mode"] = !t.standard
 	}
 	if t.limit {
 		out["limit"] = 5
@@ -200,10 +202,6 @@ func boundedTree(v any, depth, nodes int) bool {
 	return walk(v, depth)
 }
 
-func normalize(raw json.RawMessage, secret string, maxBytes int) (Result, error) {
-	return normalizeTool("", raw, secret, maxBytes)
-}
-
 func normalizeTool(name string, raw json.RawMessage, secret string, maxBytes int) (Result, error) {
 	var reply struct {
 		IsError    bool
@@ -238,12 +236,16 @@ func normalizeTool(name string, raw json.RawMessage, secret string, maxBytes int
 		}
 		value = parts
 	}
-	if name == roadmapTool {
+	if name == roadmapTool || name == courseKnowledgeTool {
 		if !boundedTree(value, 18, 16000) {
 			return Result{}, oversized
 		}
 		var err error
-		value, err = projectRoadmap(value)
+		if name == roadmapTool {
+			value, err = projectRoadmap(value)
+		} else {
+			value, err = projectCourseKnowledge(value)
+		}
 		if err != nil {
 			return Result{}, err
 		}
@@ -264,7 +266,7 @@ func normalizeTool(name string, raw json.RawMessage, secret string, maxBytes int
 	} else if failedResult(value) {
 		return Result{}, toolResultError(name, value)
 	}
-	value = redact(value, secret)
+	value = redact(value, secret, name)
 	switch v := value.(type) {
 	case map[string]any:
 		if len(v) == 1 && v["ok"] == true {
@@ -282,8 +284,11 @@ func normalizeTool(name string, raw json.RawMessage, secret string, maxBytes int
 }
 
 func toolResultError(name string, value any) error {
+	row, _ := value.(map[string]any)
+	if row["status"] == "empty_for_topic" || row["status"] == "no_match" || row["status"] == "not_found" {
+		return failure("no_matching_data")
+	}
 	if name == "aau_lookup_tuition" || name == roadmapTool || name == "aau_query_course_knowledge" {
-		row, _ := value.(map[string]any)
 		if row["ambiguous"] == true || row["status"] == "ambiguous" || row["status"] == "ambiguous_match" ||
 			row["status"] == "multiple_matches" {
 			return failure("program_or_level_ambiguous")
@@ -320,7 +325,7 @@ func failedResult(value any) bool {
 	return false
 }
 
-func redact(value any, secret string) any {
+func redact(value any, secret, scope string) any {
 	switch v := value.(type) {
 	case string:
 		if secret != "" {
@@ -349,7 +354,7 @@ func redact(value any, secret string) any {
 	case []any:
 		items := []any{}
 		for _, item := range v {
-			if safe := redact(item, secret); safe != nil {
+			if safe := redact(item, secret, scope); safe != nil {
 				items = append(items, safe)
 			}
 		}
@@ -359,13 +364,20 @@ func redact(value any, secret string) any {
 	case map[string]any:
 		fields := map[string]any{}
 		for key, item := range v {
-			compact := strings.NewReplacer("_", "", "-", "", " ", "").Replace(strings.ToLower(key))
+			compact := fieldName.Replace(strings.ToLower(key))
 			if (secret != "" && strings.Contains(key, secret)) || sensitiveText.MatchString(key) ||
 				slices.Contains([]string{"meta", "headers", "namefull", "fullname", "namecustomer", "reasoning", "analysis", "systemprompt", "sql", "host", "url", "uri"}, compact) ||
-				strings.Contains(compact, "customer") || strings.Contains(compact, "session") || strings.Contains(compact, "lead") ||
+				strings.Contains(compact, "customer") || strings.Contains(compact, "lead") ||
 				strings.Contains(compact, "phone") || strings.Contains(compact, "email") || strings.Contains(compact, "token") ||
-				strings.Contains(compact, "credential") || strings.Contains(compact, "apikey") || strings.Contains(compact, "password") ||
+				strings.Contains(compact, "apikey") || strings.Contains(compact, "password") ||
 				strings.Contains(compact, "authorization") || strings.Contains(compact, "endpoint") || strings.Contains(compact, "secret") {
+				continue
+			}
+			if strings.Contains(compact, "session") && !publicSessionField(scope, key, item) {
+				continue
+			}
+			if strings.Contains(compact, "credential") &&
+				!(scope == "aau_query_structural_knowledge" && key == "institutional_credentials") {
 				continue
 			}
 			if stamp, ok := item.(string); compact == "timestamp" && ok && (secret == "" || !strings.Contains(stamp, secret)) {
@@ -374,7 +386,25 @@ func redact(value any, secret string) any {
 					continue
 				}
 			}
-			if safe := redact(item, secret); safe != nil {
+			childScope := ""
+			if scope == roadmapTool && key == "roadmap_stages" {
+				childScope = "roadmap_stages"
+			} else if scope == courseKnowledgeTool && key == "full_program" {
+				childScope = "full_program"
+			} else if scope == "full_program" && key == "levels" {
+				childScope = "roadmap_stages"
+			} else if scope == courseKnowledgeTool && key == "goal_pathways" {
+				childScope = "full_program"
+			} else if scope == "full_program" && key == "stages" {
+				childScope = "roadmap_stages"
+			} else if scope == "aau_query_structural_knowledge" && key == "institutional_credentials" {
+				var projected []any
+				for _, credential := range boundedRows(item, 32) {
+					projected = append(projected, pickFields(credential, "name", "issuer", "scope", "source", "verified"))
+				}
+				item = projected
+			}
+			if safe := redact(item, secret, childScope); safe != nil {
 				fields[key] = safe
 			}
 		}
@@ -385,4 +415,24 @@ func redact(value any, secret string) any {
 		return v
 	}
 	return nil
+}
+
+var fieldName = strings.NewReplacer("_", "", "-", "", " ", "")
+
+func publicSessionField(scope, key string, value any) bool {
+	switch {
+	case (scope == roadmapTool || scope == "full_program") && key == "total_sessions_estimated",
+		scope == "roadmap_stages" && key == "session_count_estimated":
+		_, ok := value.(bool)
+		return ok
+	case (scope == roadmapTool || scope == "full_program") && key == "total_sessions",
+		scope == "roadmap_stages" && (key == "sessions" || key == "session_count"):
+		num, ok := value.(json.Number)
+		n, err := num.Int64()
+		return ok && err == nil && n > 0
+	case scope == "roadmap_stages" && key == "sessions_basis":
+		return value == "crm_class" || value == "program_ratio" || value == "hours_default"
+	default:
+		return false
+	}
 }

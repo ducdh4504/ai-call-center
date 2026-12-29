@@ -142,7 +142,7 @@ func TestCacheRequiresPositiveToolSpecificEvidence(t *testing.T) {
 			`{"status":"ok","course_name":"Khóa A","pricing_type":"sequential_roadmap","attribution":{"verified":true},"is_sequential_roadmap":true,"roadmap_stages":[{"stage_order":2,"stage_name":"Cơ bản"},{"stage_order":1,"stage_name":"Nâng cao"}]}`, false},
 		{"aau_lookup_admissions", `{"course_name":"Khóa A"}`, `{"status":"ok","course_name":"Khóa A"}`, false},
 	} {
-		result, err := normalize(json.RawMessage(`{"structuredContent":`+item.result+`}`), "", 4096)
+		result, err := normalizeTool("", json.RawMessage(`{"structuredContent":`+item.result+`}`), "", 4096)
 		var args map[string]any
 		if json.Unmarshal([]byte(item.args), &args) != nil || err != nil {
 			t.Fatalf("invalid fixture: %v", err)

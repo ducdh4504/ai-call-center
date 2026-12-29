@@ -297,7 +297,8 @@ func sameRegistry(old, next map[string]tool) bool {
 	}
 	for name, tool := range old {
 		other, ok := next[name]
-		if !ok || tool.voice != other.voice || tool.limit != other.limit || !reflect.DeepEqual(tool.descriptor, other.descriptor) {
+		if !ok || tool.voice != other.voice || tool.standard != other.standard || tool.limit != other.limit ||
+			!reflect.DeepEqual(tool.descriptor, other.descriptor) {
 			return false
 		}
 	}
@@ -330,8 +331,8 @@ func (g *Gateway) callUpstream(ctx context.Context, name string, args map[string
 	}()
 	var raw json.RawMessage
 	wireLimit := g.Config.MaxBytes
-	if name == roadmapTool {
-		wireLimit = max(wireLimit, roadmapWireLimit)
+	if name == roadmapTool || name == courseKnowledgeTool {
+		wireLimit = max(wireLimit, knowledgeWireLimit)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		raw, _, err = g.client.rpc(ctx, session, "tools/call", map[string]any{"name": name, "arguments": args}, wireLimit)

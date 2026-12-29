@@ -70,7 +70,7 @@ func input(kind, scenario string, messages []string) ([]string, error) {
 		}
 		break
 	}
-	if !found || len(messages) == 0 || len(messages) > 3 ||
+	if !found || len(messages) == 0 || len(messages) > 10 ||
 		(scenario == "single" && len(messages) != 1) || (scenario == "memory" && len(messages) != 3) {
 		return nil, errors.New("invalid demo scenario or number of turns")
 	}
