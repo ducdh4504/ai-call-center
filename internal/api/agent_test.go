@@ -121,3 +121,29 @@ func TestGroundingDiagnosticsDoNotTrustLegacyVerifiedFlag(t *testing.T) {
 		t.Fatalf("unexpected grounding evidence: %s", w.Body.String())
 	}
 }
+
+func TestConsultationDiagnosticsPreserveBoundedTrace(t *testing.T) {
+	metrics := map[string]json.RawMessage{
+		"skill_revision":       json.RawMessage(`"` + strings.Repeat("a", 64) + `"`),
+		"selected_skill_ids":   json.RawMessage(`["tuition-advisor"]`),
+		"argument_fields":      json.RawMessage(`["course_code"]`),
+		"inference_count":      json.RawMessage(`2`),
+		"inference_elapsed_ms": json.RawMessage(`81.25`),
+		"business_calls":       json.RawMessage(`6`),
+		"tool":                 json.RawMessage(`{"credential":"fixture-secret"}`),
+		"reasoning":            json.RawMessage(`"private reasoning"`),
+		"unresolved":           json.RawMessage(`["tuition", "arbitrary trace text"]`),
+	}
+	safe := make(map[string]json.RawMessage)
+	copyConsultationMetrics("mcp_context", metrics, safe)
+	for _, key := range []string{"skill_revision", "selected_skill_ids", "argument_fields", "inference_count", "inference_elapsed_ms"} {
+		if string(safe[key]) != string(metrics[key]) {
+			t.Errorf("dropped valid %s", key)
+		}
+	}
+	for _, key := range []string{"business_calls", "tool", "reasoning", "unresolved"} {
+		if safe[key] != nil {
+			t.Errorf("preserved invalid %s", key)
+		}
+	}
+}

@@ -26,7 +26,7 @@ class Playback:
         if drain:
             await stream["drain"].wait()
             self.active_streams.pop(call_id)
-            events.playback_end(call_id, "end-of-stream")
+            events.playback_end(call_id, "end-of-stream", drained=True)
         else:
             self.active_streams.pop(call_id)
             self.stopped.append(call_id)
@@ -47,6 +47,7 @@ class BargeInTests(unittest.IsolatedAsyncioTestCase):
             self.spoken[call_id].append(text)
             events.calls[call_id].expected_samples = 800
             events.calls[call_id].playback_turn = events.calls[call_id].turn
+            events.calls[call_id].playback_generation = events.calls[call_id].generation
             yield bytes(1600)
 
         engine = SimpleNamespace(

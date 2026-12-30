@@ -62,7 +62,9 @@ class Call:
     interruption_turn: int = -1
     dialog: object | None = None
     playback_turn: int = 0
+    playback_generation: int = 0
     playback_result: str = ""
+    completed_playback: tuple[int, int] | None = None
 
 
 async def deliver():
@@ -141,9 +143,18 @@ def wire(call_id, encoding, rate, audio):
         call.wire_peak = max(call.wire_peak, audioop.rms(audio, 2))
 
 
-def playback_frame(call_id, chunk, encoding, rate, success):
+def playback_owner(call_id):
     call = calls.get(call_id)
-    if call is None or not call.expected_samples:
+    return (call, call.turn, call.generation) if call else None
+
+
+def matches_playback(call, owner):
+    return (owner is None or owner[0] is call and owner[1:] == (call.playback_turn, call.playback_generation))
+
+
+def playback_frame(call_id, chunk, encoding, rate, success, *, owner=None):
+    call = calls.get(call_id)
+    if call is None or not call.expected_samples or not matches_playback(call, owner):
         return
     if not success:
         if not call.playback_failed:
@@ -164,26 +175,31 @@ def playback_frame(call_id, chunk, encoding, rate, success):
         call.sent_samples += len(chunk) // 2
 
 
-def playback_end(call_id, reason):
+def playback_end(call_id, reason, *, owner=None, drained=False):
     call = calls.get(call_id)
-    if call is None:
+    if call is None or not matches_playback(call, owner):
         return
     if call.expected_samples:
         interrupted = any(word in reason for word in ("stop", "cancel", "interrupt", "barge", "hangup", "channel-ended"))
         status = "interrupted" if interrupted else "completed"
         code = ""
-        if not interrupted and (call.playback_failed or not call.started or "failure" in reason or "timeout" in reason
-                                or (call.dialog is not None and reason != "end-of-stream")):
+        if not interrupted and (call.playback_failed or not call.started or not drained or reason != "end-of-stream"):
             status, code = "failed", "no_audio_delivery"
         call.playback_result = status
+        if status == "completed":
+            call.completed_playback = (call.playback_turn, call.playback_generation)
         pending = call.consultation_pending
-        if pending and pending.turn == call.playback_turn:
-            if status == "completed" and pending.generation == call.generation and pending.turn == call.turn and pending.trusted():
+        if pending and (pending.turn, pending.generation) == (call.playback_turn, call.playback_generation):
+            if (status == "completed" and owner is not None and pending.generation == call.generation
+                    and pending.turn == call.turn and pending.trusted()):
                 call.consultation_context = pending.context
+                emit(call_id, "mcp_context", "completed", code="context_committed", turn=pending.turn)
+            else:
+                emit(call_id, "mcp_context", "completed", code="context_discarded", turn=pending.turn)
             call.consultation_pending = None
         emit(call_id, "playback", status,
              elapsed=time.monotonic()-call.started if call.started else None, code=code,
-             reason=reason, sent_samples=call.sent_samples, turn=call.playback_turn)
+             reason=reason, sent_samples=call.sent_samples, drained=drained, turn=call.playback_turn)
     call.expected_samples = call.sent_samples = 0
     call.started = 0
     call.playback_failed = False

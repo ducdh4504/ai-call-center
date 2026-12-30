@@ -148,6 +148,14 @@ replace("ari_client.py", [
 replace("core/streaming_playback_manager.py", [
     ("from src.core.session_store import SessionStore",
      "from src.core.session_store import SessionStore\nfrom src import voice_events"),
+    ("                'audio_source_queue': audio_chunks,",
+     "                'audio_source_queue': audio_chunks,\n"
+     "                'voice_playback_owner': voice_events.playback_owner(call_id),"),
+    ('            if jitter_buffer.empty():\n                return "finished"',
+     '            if jitter_buffer.empty():\n'
+     '                stream_info["voice_delivery_drained"] = (\n'
+     '                    stream_info.get("stream_id") == stream_id and not stream_info.get("stop_requested"))\n'
+     '                return "finished"'),
     ('                if self.audio_capture_manager:\n'
      '                    try:\n'
      '                        self.audio_capture_manager.append_encoded(\n'
@@ -160,7 +168,8 @@ replace("core/streaming_playback_manager.py", [
      '                    except Exception:\n'
      '                        logger.debug("Outbound audio capture failed", call_id=call_id, exc_info=True)\n', ''),
     ('                if not success:\n                    logger.warning("AudioSocket streaming send failed"',
-     '                voice_events.playback_frame(call_id, chunk, fmt, sample_rate, success)\n'
+     '                voice_events.playback_frame(call_id, chunk, fmt, sample_rate, success,\n'
+     '                    owner=stream_info.get("voice_playback_owner"))\n'
      '                if success and self.audio_capture_manager:\n'
      '                    try:\n'
      '                        self.audio_capture_manager.append_encoded(call_id, "agent_out_to_caller", chunk, fmt, sample_rate)\n'
@@ -174,6 +183,8 @@ replace("core/streaming_playback_manager.py", [
      '            return\n'
      '        try:'),
     ('            # Observe segment duration and end reason',
-     '            voice_events.playback_end(call_id, str(current.get("end_reason") or "streaming-ended"))\n'
+     '            voice_events.playback_end(call_id, str(current.get("end_reason") or "streaming-ended"),\n'
+     '                owner=current.get("voice_playback_owner"),\n'
+     '                drained=bool(current.get("voice_delivery_drained") and not current.get("stop_requested")))\n'
      '            # Observe segment duration and end reason'),
 ])

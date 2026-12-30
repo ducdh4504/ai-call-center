@@ -141,18 +141,19 @@ class Dialog:
                     self.call_id, transcript, {"prior_messages": prior}, self.llm_options)
             if events.obsolete() or not text:
                 return
-            if await self.speak(text, greeting) and not events.obsolete():
+            if await self.speak(text, greeting) and not events.obsolete() and self.call.turn == turn:
                 await self.remember("assistant", text)
                 events.emit(self.call_id, "playback", "saved", turn=turn, code="delivered_response", assistant=text)
         except asyncio.CancelledError:
             raise
         except Exception:
-            if not events.obsolete():
+            if not events.obsolete() and self.call.turn == turn:
                 events.emit(self.call_id, "playback", "failed", code="response_failed",
                             message="AVA could not complete the voice response.")
                 await self.stop_playback(self.call.turn)
         finally:
-            voice_agent.release(self.call_id)
+            if self.call.turn == turn:
+                voice_agent.release(self.call_id)
 
     async def start_stream(self, queue, greeting):
         # The AVA stream tasks own their diagnostic lifetime even if the response
@@ -166,6 +167,7 @@ class Dialog:
             events.response_scope.reset(scope)
 
     async def speak(self, text, greeting):
+        receipt = (self.call.turn, self.call.generation)
         if self.stopping:
             await asyncio.shield(self.stopping)
         if events.obsolete() or not self.engine._pipeline_output_allowed(self.call_id, self.session, stage="pre-output"):
@@ -192,7 +194,7 @@ class Dialog:
         await self.engine._put_pipeline_stream_chunk(self.call_id, stream_id, queue, None)
         if not events.obsolete():
             await self.playback.stop_streaming_playback(self.call_id, drain=True, drain_timeout=35)
-        return self.call.playback_result == "completed"
+        return self.call.completed_playback == receipt
 
     async def run(self, queue, greeting):
         self.call.dialog = self

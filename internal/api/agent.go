@@ -148,7 +148,7 @@ func (s *Server) agentDiagnostics(w http.ResponseWriter, r *http.Request) {
 			var metrics struct{ Grounding string }
 			_ = json.Unmarshal(event.Metrics, &metrics)
 			entry.Grounding = metrics.Grounding
-			validated := event.Stage == "mcp_answer" && metrics.Grounding == "structured_program_fields"
+			validated := event.Stage == "mcp_answer" && slices.Contains([]string{"structured_program_fields", "verified"}, metrics.Grounding)
 			entry.Verified = &validated
 			entry.Fallback = event.Code
 		}
@@ -287,9 +287,12 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	var grounding string
 	if json.Unmarshal(metrics["grounding"], &grounding) == nil &&
-		((event.Stage == "mcp_answer" && (grounding == "structured_program_fields" || grounding == "reference_only")) ||
+		((event.Stage == "mcp_answer" && slices.Contains([]string{"structured_program_fields", "reference_only", "verified", "partial"}, grounding)) ||
 			(event.Stage == "mcp_fallback" && grounding == "none")) {
 		safe["grounding"] = metrics["grounding"]
+	}
+	if event.Stage == "mcp_context" || event.Stage == "mcp_answer" || event.Stage == "mcp_fallback" || event.Stage == "playback" {
+		copyConsultationMetrics(event.Stage, metrics, safe)
 	}
 	if len(model) > 128 || len(customer) > 8000 || len(assistant) > 2000 ||
 		strings.Contains(customer, s.AgentToken) || strings.Contains(assistant, s.AgentToken) || strings.Contains(event.Error, s.AgentToken) {
@@ -306,6 +309,53 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+var diagnosticID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var snapshotRevision = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func copyConsultationMetrics(stage string, metrics, safe map[string]json.RawMessage) {
+	if stage == "playback" {
+		var drained bool
+		if raw := metrics["drained"]; len(raw) != 0 && json.Unmarshal(raw, &drained) == nil && string(raw) != "null" {
+			safe["drained"] = raw
+		}
+		return
+	}
+	var revision string
+	if raw := metrics["skill_revision"]; json.Unmarshal(raw, &revision) == nil && snapshotRevision.MatchString(revision) {
+		safe["skill_revision"] = raw
+	}
+	for key, max := range map[string]float64{
+		"inference_count": 2, "inference_elapsed_ms": 40000, "business_calls": 5,
+		"tool_elapsed_ms": 40000, "remaining_calls": 5, "offered_count": 2,
+	} {
+		var value float64
+		if raw := metrics[key]; len(raw) != 0 && raw[0] >= '0' && raw[0] <= '9' && json.Unmarshal(raw, &value) == nil && value <= max {
+			safe[key] = raw
+		}
+	}
+	if stage != "mcp_context" {
+		return
+	}
+	for _, key := range []string{"entry", "kind", "subject", "pending_slot", "identity_provenance", "program_code", "tool", "fact", "result", "reason", "skill_id"} {
+		var value string
+		if raw := metrics[key]; json.Unmarshal(raw, &value) == nil && diagnosticID.MatchString(value) {
+			safe[key] = raw
+		}
+	}
+	for _, key := range []string{"selected_skill_ids", "skill_ids", "facts", "unresolved", "argument_fields"} {
+		var values []string
+		if raw := metrics[key]; json.Unmarshal(raw, &values) == nil && len(values) > 0 && len(values) <= 7 &&
+			!slices.ContainsFunc(values, func(value string) bool { return !diagnosticID.MatchString(value) }) {
+			safe[key] = raw
+		}
+	}
+	for _, key := range []string{"selected_by_model", "recovery", "has_verified_program"} {
+		if raw := metrics[key]; string(raw) == "true" || string(raw) == "false" {
+			safe[key] = raw
+		}
+	}
 }
 
 func validAgentEvent(e storage.AgentEvent) bool {

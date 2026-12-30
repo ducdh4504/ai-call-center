@@ -96,6 +96,18 @@ class GroundingTests(unittest.TestCase):
         self.assertEqual(reference["excerpts"], ("Học viên làm 3 bài thực hành tạo hình.",))
         self.assertFalse(grounding.course_reference(record, {"aspect": "chứng chỉ"}, COURSE, "FIX")[0])
 
+    def test_exact_program_curriculum_list_intro_retains_qualification(self):
+        aspect = "giáo trình"
+        row = {"title": f"[Nội dung khóa học] {COURSE}", "aspect": "curriculum", "source": "manual_editor",
+               "curation_status": "advisor_curated", "tier": "TIER_3_DETAIL",
+               "excerpt": "- Nội dung khóa học: Thực hành khoảng 5 kỹ thuật tạo hình như: Cán bột; tạo khuôn"}
+        record = {"status": "ok", "course": COURSE, "canonical": {"name": COURSE, "code": "FIX"},
+                  "aspects_requested": [aspect], "blocks": [row]}
+        reference, _ = grounding.course_reference(record, {"aspect": aspect}, COURSE, "FIX")
+        self.assertEqual(reference["excerpts"], ("Thực hành khoảng 5 kỹ thuật tạo hình.",))
+        row["title"] = "[Nội dung khóa học] Một chương trình khác"
+        self.assertFalse(grounding.course_reference(record, {"aspect": aspect}, COURSE, "FIX")[0])
+
     def test_discovery_projects_ranked_candidates_without_treating_them_as_exact_facts(self):
         args = {"topic": "Pha chế", "city": "Đà Nẵng"}
         record = {"status": "ok", **args, "candidates": [

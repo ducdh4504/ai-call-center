@@ -139,7 +139,7 @@ def program_key(text):
 def public_label(value):
     if not isinstance(value, str):
         return None
-    value = " ".join(value.replace("_", " ").split())
+    value = " ".join(unicodedata.normalize("NFC", value).replace("_", " ").split())
     if not LABEL.fullmatch(value) or UNSAFE_LABEL.search(value) or BAD_MESSAGE.search(value):
         return None
     return value
@@ -391,6 +391,13 @@ def curriculum_excerpts(record, course, level):
             continue
         if level and not same_level(subject, target):
             continue
+        if not level and same_label(subject, course):
+            # A program-titled curated block may introduce a long list of examples.
+            # Retain the complete introductory claim and its qualifiers without reading the list.
+            introduction = re.match(r"^[-·]?\s*Nội dung (?:khóa học|học)\s*:\s*([^.!?;]{1,150}?)\s+như\s*:",
+                                    text, re.I)
+            if introduction:
+                yield introduction[1].strip() + "."
         # An L4 detail block can describe a single module. Only use it for a
         # program when its title or its own opening sentence names the program.
         for sentence in re.split(r"(?<=[.!?])\s+", text):

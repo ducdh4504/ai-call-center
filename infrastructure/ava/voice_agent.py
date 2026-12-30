@@ -167,7 +167,8 @@ class GPUStackComponent:
                     observed = bool(message.get("reasoning_content") or message.get("reasoning")) if isinstance(message, dict) else None
                     events.emit(call_id, "llm_inference", "completed", elapsed=time.monotonic()-start,
                                 inference_mode="non_thinking_requested" if requested else "provider_default",
-                                reasoning_returned=observed, inference_purpose="tool_selection" if request.get("tools") else "response")
+                                reasoning_returned=observed, inference_purpose=(diagnostic or {}).get(
+                                    "inference_purpose", "tool_selection" if request.get("tools") else "response"))
                 return bytes(data), response.content_type, status, time.monotonic()-start
         except (aiohttp.ClientError, TimeoutError, ProviderError) as exc:
             code = exc.code if isinstance(exc, ProviderError) else ("timeout" if isinstance(exc, TimeoutError) else "network")
@@ -398,6 +399,7 @@ class GPUStackTTS(GPUStackComponent, TTSComponent):
             return
         call.expected_samples = len(pcm)//2
         call.playback_turn = call.turn
+        call.playback_generation = call.generation
         call.playback_result = ""
         events.emit(call_id, "conversion", "completed", elapsed=time.monotonic()-start,
                     source=kind, target="PCM signed 16-bit LE", sample_rate=8000, channels=1,
