@@ -1,0 +1,133 @@
+diff --git a/.env.example b/.env.example
+index 2720939..8c00684 100644
+--- a/.env.example
++++ b/.env.example
+@@ -84,5 +84,7 @@ AVA_DEBUG_CALLER=
+ DEMO_ENABLED=0
+ DEMO_APP_IP=172.29.177.11
+ DEMO_TIMEOUT_SECONDS=210
++# Per greeting/turn wait, including inference and full playback. The demo deadline still caps it.
++DEMO_PLAYBACK_TIMEOUT_SECONDS=120
+ # Optional seed for the two isolated SIP identities. Defaults to derivation from ARI_AVA_PASSWORD.
+ DEMO_SIP_SECRET=
+diff --git a/cmd/server/main.go b/cmd/server/main.go
+index 9beb61d..0289f05 100644
+--- a/cmd/server/main.go
++++ b/cmd/server/main.go
+@@ -100,6 +100,10 @@ func run() error {
+ 	if err != nil || demoSeconds < 60 || demoSeconds > 300 {
+ 		return errors.New("DEMO_TIMEOUT_SECONDS must be between 60 and 300")
+ 	}
++	playbackSeconds, err := strconv.Atoi(value("DEMO_PLAYBACK_TIMEOUT_SECONDS", "120"))
++	if err != nil || playbackSeconds < 10 || playbackSeconds > 300 {
++		return errors.New("DEMO_PLAYBACK_TIMEOUT_SECONDS must be between 10 and 300")
++	}
+ 	speechRate, err := strconv.ParseFloat(value("TTS_SPEECH_RATE", "1.10"), 64)
+ 	if err != nil || speechRate == 0 {
+ 		return errors.New("TTS_SPEECH_RATE must be between 0.5 and 2.0")
+@@ -114,7 +118,7 @@ func run() error {
+ 		return err
+ 	}
+ 	lab := &demo.Runner{Store: db, Root: recordings, Providers: models, Enabled: os.Getenv("DEMO_ENABLED") == "1",
+-		Address: "asterisk:5060", Secret: os.Getenv("DEMO_SIP_SECRET"), Timeout: time.Duration(demoSeconds) * time.Second}
++		Address: "asterisk:5060", Secret: os.Getenv("DEMO_SIP_SECRET"), Timeout: time.Duration(demoSeconds) * time.Second, PlaybackTimeout: time.Duration(playbackSeconds) * time.Second}
+ 	lab.Init(ctx)
+ 	pipe := recording.Pipeline{Store: db, Recordings: recordings, Uploads: uploaded, Normalized: normalized,
+ 		Provider: provider, Defaults: storage.JobOptions{Model: c.Model, Language: c.Language,
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 2d19196..f5c8bf6 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -68,6 +68,7 @@ services:
+       DEMO_ENABLED: ${DEMO_ENABLED:-0}
+       DEMO_SIP_SECRET: ${DEMO_SIP_SECRET:-${ARI_AVA_PASSWORD:-}}
+       DEMO_TIMEOUT_SECONDS: ${DEMO_TIMEOUT_SECONDS:-210}
++      DEMO_PLAYBACK_TIMEOUT_SECONDS: ${DEMO_PLAYBACK_TIMEOUT_SECONDS:-120}
+       DEMO_SIP_DISPLAY_PORT: ${SIP_PORT:-15060}
+       AAU_MCP_ENABLED: ${AAU_MCP_ENABLED:-false}
+       AAU_MCP_URL: ${AAU_MCP_URL:-https://chatbotv2.hocvienaau.edu.vn/api/mcp}
+diff --git a/internal/demo/media.go b/internal/demo/media.go
+index 001db6b..23abaeb 100644
+--- a/internal/demo/media.go
++++ b/internal/demo/media.go
+@@ -100,8 +100,11 @@ func (m *media) transmit(ctx context.Context, samples []byte) error {
+ 	return nil
+ }
+ 
+-func (m *media) listen(ctx context.Context, check func() (bool, error)) error {
+-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
++func (m *media) listen(ctx context.Context, timeout time.Duration, check func() (bool, error)) error {
++	if timeout <= 0 {
++		timeout = 120 * time.Second
++	}
++	ctx, cancel := context.WithTimeout(ctx, timeout)
+ 	defer cancel()
+ 	frame := time.NewTicker(20 * time.Millisecond)
+ 	defer frame.Stop()
+diff --git a/internal/demo/media_timeout_test.go b/internal/demo/media_timeout_test.go
+new file mode 100644
+index 0000000..77b5824
+--- /dev/null
++++ b/internal/demo/media_timeout_test.go
+@@ -0,0 +1,40 @@
++package demo
++
++import (
++	"context"
++	"errors"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestListenPlaybackTimeout(t *testing.T) {
++	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer socket.Close()
++	m := &media{d: dialog{p: &phone{rtp: socket}, remote: socket.LocalAddr().(*net.UDPAddr)}}
++
++	t.Run("allows completion within configured wait", func(t *testing.T) {
++		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++		defer cancel()
++		if err := m.listen(ctx, 2*time.Second, func() (bool, error) { return true, nil }); err != nil {
++			t.Fatal(err)
++		}
++	})
++	t.Run("configured wait expires", func(t *testing.T) {
++		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++		defer cancel()
++		if err := m.listen(ctx, 60*time.Millisecond, func() (bool, error) { return false, nil }); !errors.Is(err, context.DeadlineExceeded) {
++			t.Fatalf("got %v, want deadline exceeded", err)
++		}
++	})
++	t.Run("overall deadline still wins", func(t *testing.T) {
++		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
++		defer cancel()
++		if err := m.listen(ctx, 120*time.Second, func() (bool, error) { return false, nil }); !errors.Is(err, context.DeadlineExceeded) {
++			t.Fatalf("got %v, want deadline exceeded", err)
++		}
++	})
++}
+diff --git a/internal/demo/runner.go b/internal/demo/runner.go
+index ec10164..939e65b 100644
+--- a/internal/demo/runner.go
++++ b/internal/demo/runner.go
+@@ -89,6 +89,7 @@ type Runner struct {
+ 	Enabled         bool
+ 	Address, Secret string
+ 	Timeout         time.Duration
++	PlaybackTimeout time.Duration
+ 	rootContext     context.Context
+ 	mu              sync.Mutex
+ 	active          string
+@@ -315,7 +316,7 @@ func (r *Runner) agent(ctx context.Context, d *storage.DemoRun, a *phone, prepar
+ 		r.save(*d)
+ 	}
+ 	listen := func(turn int, before int64) error {
+-		return m.listen(ctx, func() (bool, error) {
++		return m.listen(ctx, r.PlaybackTimeout, func() (bool, error) {
+ 			if d.CallID == "" {
+ 				d.CallID = r.link(d.ID)
+ 				if d.CallID != "" {

@@ -119,7 +119,7 @@ def extract_duration(value, requested_course, aspect, code="", level=""):
     content = record.get("spoken_content")
     if not isinstance(content, str):
         return None
-    if not same_label(record.get("aspect"), aspect) or len(content) > 175:
+    if not same_label(record.get("aspect"), aspect) or len(content) > 1900:
         return None
     # Accept a single explicit duration, not a curriculum paragraph, timetable, or stage-level duration.
     match = re.fullmatch(r"(?:Thời (?:gian|lượng) (?:học|đào tạo)(?: của khóa học)?(?: là)?[: ]+)?"
@@ -257,7 +257,7 @@ def render_program_details(evidence, limit, omit_options=()):
         text = expanded if len(expanded) <= limit else shortened
     spoken = ()
     if options:
-        labels = list(dict.fromkeys(label for label, _ in next(iter(options)) if label not in omit_options))[:2]
+        labels = list(dict.fromkeys(label for label, _ in next(iter(options)) if label not in omit_options))
         if not labels:
             note = "Em đã nêu hết các lựa chọn trong danh mục này."
             text = f"{text} {note}" if amounts or durations else note
@@ -364,11 +364,11 @@ def course_names(items, field):
         label = public_label(item.get(field))
         if label and not rejected_result(item):
             names.setdefault(program_key(label), label)
-    return list(names.values())[:5]
+    return list(names.values())
 
 
 def reference_text(value):
-    if isinstance(value, str) and 0 < len(value.strip()) <= 900 and not BAD_MESSAGE.search(value):
+    if isinstance(value, str) and 0 < len(value.strip()) <= 1900 and not BAD_MESSAGE.search(value):
         return " ".join(value.split())
     return ""
 
@@ -409,6 +409,23 @@ def curriculum_excerpts(record, course, level):
                 yield sentence
 
 
+def scoped_course_excerpts(record, course, level, aspects):
+    """Retain curated subject-attributed content without inventing a module structure."""
+    for row in rows(record, "blocks"):
+        aspect = row.get("aspect")
+        if (not isinstance(aspect, str) or program_key(aspect) not in aspects
+                or row.get("curation_status") != "advisor_curated"
+                or row.get("source") not in ("advisor_curated", "manual_editor", "crm")):
+            continue
+        title = row.get("title")
+        title = re.sub(r"^\[[^\]]+\]\s*", "", title) if isinstance(title, str) else ""
+        program_scope = not level and (row.get("tier") == "TIER_2_PROGRAM" or same_label(title, course))
+        if not program_scope and not (level and same_level(title, level)):
+            continue
+        if text := reference_text(row.get("excerpt")):
+            yield text
+
+
 def course_reference(value, args, course="", code="", level=""):
     course = course or args.get("course_name")
     aspect = args.get("aspect")
@@ -419,8 +436,23 @@ def course_reference(value, args, course="", code="", level=""):
                 return {"course": course, "aspect": aspect, "verified_text": text}, ""
         elif aspect in ("giáo trình", "nội dung học", "nội dung khóa học"):
             excerpts = tuple(dict.fromkeys(curriculum_excerpts(standard, course, level)))
-            if excerpts:
-                return {"course": course, "aspect": aspect, "excerpts": excerpts[:4]}, ""
+            scoped = tuple(dict.fromkeys(scoped_course_excerpts(standard, course, level, {"curriculum"})))
+            if excerpts or scoped:
+                return {"course": course, "aspect": aspect, "excerpts": excerpts,
+                        "scoped_excerpts": scoped}, ""
+        elif aspect in ("điều kiện đầu vào", "đối tượng học viên"):
+            scoped = tuple(dict.fromkeys(scoped_course_excerpts(standard, course, level,
+                {"mô tả đối tượng", "mô tả chân dung đối tượng", "đối tượng học viên",
+                 "target audience", "suitability", "admission requirements"})))
+            goals = tuple(dict.fromkeys(
+                goal for path in rows(standard, "goal_pathways") if not level
+                and (goal := public_label(path.get("goal"))) and not rejected_result(path)
+                and any(same_label(stage.get("name"), course)
+                        or same_label(stage.get("name"), standard["canonical"].get("canonical_name_vi"))
+                        for stage in rows(path, "stages"))))
+            if scoped or goals:
+                return {"course": course, "aspect": aspect, "scoped_excerpts": scoped,
+                        "audience_pathways": goals}, ""
         return {}, "course_evidence_unrelated"
     if level:
         return {}, "program_evidence_unverified"
@@ -511,10 +543,10 @@ def consultation_reference(tool, value, args):
         if args.get("topic") and value.get("topic_requested", args["topic"]) != args["topic"]:
             return {}
         texts = [reference_text(value.get(field)) for field in ("spoken_content", "spoken_summary", "answer", "summary")]
-        for row in rows(value, "sections")[:3]:
+        for row in rows(value, "sections"):
             if not rejected_result(row):
                 texts.append(reference_text(row.get("content")))
-        result = {"academic_reference": [text for text in texts if text][:3]} if any(texts) else {}
+        result = {"academic_reference": list(dict.fromkeys(text for text in texts if text))} if any(texts) else {}
         credentials = course_names(rows(value, "institutional_credentials"), "name")
         if credentials:
             result["credentials"] = credentials

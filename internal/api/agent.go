@@ -240,7 +240,7 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var event storage.AgentEvent
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<10))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 24<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&event) != nil || decoder.Decode(new(any)) != io.EOF || !validAgentEvent(event) {
 		fail(w, 400, "invalid diagnostic event")
@@ -279,7 +279,7 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 		"silence_timeout_ms", "reason", "voiced_ms", "limit_ms", "source", "target", "input_duration_ms", "output_duration_ms", "samples",
 		"media_type", "format", "source_rate", "source_channels", "source_bits", "source_duration_ms", "sent_samples", "clock", "artifact", "selected_tools",
 		"configured_voice", "requested_voice", "provider", "speech_rate", "barge_in_enabled", "interruption_count",
-		"inference_mode", "reasoning_returned", "inference_purpose",
+		"inference_mode", "reasoning_returned", "inference_purpose", "generator", "chunk", "chunks",
 		"speech_detected_at_ms", "playback_stopped_at_ms", "interrupted_turn"} {
 		if raw := metrics[key]; len(raw) > 0 && len(raw) < 256 && raw[0] != '{' && raw[0] != '[' {
 			safe[key] = raw
@@ -294,7 +294,7 @@ func (s *Server) agentIngest(w http.ResponseWriter, r *http.Request) {
 	if event.Stage == "mcp_context" || event.Stage == "mcp_answer" || event.Stage == "mcp_fallback" || event.Stage == "playback" {
 		copyConsultationMetrics(event.Stage, metrics, safe)
 	}
-	if len(model) > 128 || len(customer) > 8000 || len(assistant) > 2000 ||
+	if len(model) > 128 || len(customer) > 8000 || len(assistant) > 6000 ||
 		strings.Contains(customer, s.AgentToken) || strings.Contains(assistant, s.AgentToken) || strings.Contains(event.Error, s.AgentToken) {
 		fail(w, 400, "invalid diagnostic text")
 		return
@@ -327,8 +327,9 @@ func copyConsultationMetrics(stage string, metrics, safe map[string]json.RawMess
 		safe["skill_revision"] = raw
 	}
 	for key, max := range map[string]float64{
-		"inference_count": 2, "inference_elapsed_ms": 40000, "business_calls": 5,
-		"tool_elapsed_ms": 40000, "remaining_calls": 5, "offered_count": 2,
+		"inference_count": 20, "inference_elapsed_ms": 180000, "business_calls": 24,
+		"tool_elapsed_ms": 40000, "remaining_calls": 24, "offered_count": 32,
+		"budget": 24, "subjects": 4, "prompt_tokens": 64000, "completion_tokens": 1600, "total_tokens": 65600,
 	} {
 		var value float64
 		if raw := metrics[key]; len(raw) != 0 && raw[0] >= '0' && raw[0] <= '9' && json.Unmarshal(raw, &value) == nil && value <= max {
@@ -338,7 +339,7 @@ func copyConsultationMetrics(stage string, metrics, safe map[string]json.RawMess
 	if stage != "mcp_context" {
 		return
 	}
-	for _, key := range []string{"entry", "kind", "subject", "pending_slot", "identity_provenance", "program_code", "tool", "fact", "result", "reason", "skill_id"} {
+	for _, key := range []string{"entry", "kind", "subject", "pending_slot", "identity_provenance", "program_code", "tool", "fact", "result", "reason", "skill_id", "purpose"} {
 		var value string
 		if raw := metrics[key]; json.Unmarshal(raw, &value) == nil && diagnosticID.MatchString(value) {
 			safe[key] = raw

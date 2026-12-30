@@ -23,6 +23,7 @@ POLICY = {
 }
 ASPECTS = {"overview": "giáo trình", "identity": "giáo trình", "duration": "thời gian học",
            "curriculum": "giáo trình", "certificate": "chứng chỉ", "suitability": "điều kiện đầu vào"}
+RETRY_ASPECTS = {"curriculum": "nội dung khóa học", "suitability": "đối tượng học viên"}
 
 
 class TurnSkills:
@@ -70,19 +71,33 @@ class Operation:
 
 def operation_args(tool, fact, state, intent, transcript):
     subject = state.requested
+    if fact == "discovery" and state.discovery.uncertain_exclusion:
+        return {}
     if tool == g.DISCOVERY:
-        topic = subject if fact in {"identity", "overview", "location"} else state.field
-        if not topic or fact == "location" and not state.city:
+        topic = (subject if fact in {"identity", "overview", "location"} else
+                 state.field or (next(iter(state.preferences), "")
+                                 if not (state.discovery.exclusions or state.discovery.broad) else ""))
+        if (not topic or fact == "location" and not state.city
+                or fact == "discovery" and state.discovery.excludes(topic)):
             return {}
         return {"topic": topic, **({"city": state.city} if fact == "location" else {})}
     if tool == g.ACADEMY_MATCH:
-        return {"goal_or_interest": state.field} if state.field else {}
+        topic = state.field or (state.goal if state.goal_kind == "business" else "")
+        return {"goal_or_interest": topic} if topic and not state.discovery.excludes(topic) else {}
     if tool == g.ACADEMY_PROGRAMS:
-        return {"academy_name": state.academy} if state.academy else {}
+        return {"academy_name": state.academy} if (state.academy and state.academy_source
+                and state.academy_source.fresh() and not state.discovery.excludes(state.academy)) else {}
     if tool == g.STRUCTURAL_KNOWLEDGE:
-        if fact == "discovery" and not (state.field or state.requested or state.goal_kind):
+        if fact == "discovery" and ((state.discovery.exclusions or state.discovery.broad
+                                     and not (state.goal_kind or state.preferences)) and not state.field
+                                    or not (state.field or state.requested or state.preferences or state.goal_kind)):
             return {"topic": "organization_structure"}
-        return {"query": intent.aspect} if fact == "structural" and intent.aspect else {}
+        if fact == "structural":
+            if intent.structural_topic:
+                return {"topic": intent.structural_topic, **({"query": intent.aspect} if intent.aspect else {})}
+            question = intent.aspect or transcript.strip().rstrip(".!?").strip()
+            return {"query": question} if 2 <= len(question) <= 96 else {}
+        return {}
     if tool == g.PLAYBOOKS:
         return {"query": intent.aspect} if intent.aspect else {}
     if not subject:
@@ -118,7 +133,11 @@ def capability(fact, tool, facts, state, intent, transcript, available, skills, 
     tag = POLICY.get(fact, {}).get(tool)
     if not tag or fact not in applicable_facts(facts, state) or tool not in available:
         return None, "operation_outside_scope"
-    if fact == "discovery" and state.field and tool in {g.ACADEMY_MATCH, g.ACADEMY_PROGRAMS} and not recovery:
+    exact_catalog = (state.academy_source and state.academy_source.fresh()
+                     and state.academy_source.operation == g.STRUCTURAL_KNOWLEDGE)
+    if fact == "discovery" and exact_catalog and tool != g.ACADEMY_PROGRAMS:
+        return None, "academy_catalog_scope"
+    if fact == "discovery" and state.field and tool in {g.ACADEMY_MATCH, g.ACADEMY_PROGRAMS} and not (recovery or exact_catalog):
         return None, "academy_discovery_recovery_only"
     if tool == g.ROADMAP and fact == "curriculum" and not recovery:
         return None, "roadmap_recovery_only"

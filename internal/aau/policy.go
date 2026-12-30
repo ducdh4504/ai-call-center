@@ -250,6 +250,9 @@ func normalizeTool(name string, raw json.RawMessage, secret string, maxBytes int
 			return Result{}, err
 		}
 	}
+	if name == "aau_query_structural_knowledge" {
+		value = structuralCatalogPartial(value)
+	}
 	projectedNodes := 1000
 	if name == roadmapTool {
 		projectedNodes = 1800
@@ -281,6 +284,36 @@ func normalizeTool(name string, raw json.RawMessage, secret string, maxBytes int
 		return Result{}, oversized
 	}
 	return Result{Content: value}, nil
+}
+
+// AAU reports an empty narrative separately from its public faculty inventory.
+func structuralCatalogPartial(value any) any {
+	recordValue := value
+	if items, ok := value.([]any); ok && len(items) == 1 {
+		recordValue = items[0]
+	}
+	record, ok := recordValue.(map[string]any)
+	if !ok || record["status"] != "empty_for_topic" || record["topic_requested"] != "organization_structure" {
+		return value
+	}
+	flags := pickFields(record, "ok", "success", "found", "matched", "verified", "isError", "ambiguous", "error", "errors")
+	if !positiveRecord(flags, false) {
+		return value
+	}
+	rows, ok := record["accredited_faculties"].([]any)
+	if !ok || len(rows) == 0 || len(rows) > 64 {
+		return value
+	}
+	public := make([]any, 0, len(rows))
+	for _, item := range rows {
+		if row, ok := item.(map[string]any); ok && positiveRecord(row, false) && publicName(row["name"]) {
+			public = append(public, pickFields(row, "name"))
+		}
+	}
+	if len(public) == 0 {
+		return value
+	}
+	return map[string]any{"status": "ok", "topic_requested": "organization_structure", "narrative_unavailable": true, "accredited_faculties": public}
 }
 
 func toolResultError(name string, value any) error {

@@ -127,9 +127,9 @@ func TestConsultationDiagnosticsPreserveBoundedTrace(t *testing.T) {
 		"skill_revision":       json.RawMessage(`"` + strings.Repeat("a", 64) + `"`),
 		"selected_skill_ids":   json.RawMessage(`["tuition-advisor"]`),
 		"argument_fields":      json.RawMessage(`["course_code"]`),
-		"inference_count":      json.RawMessage(`2`),
+		"inference_count":      json.RawMessage(`9`),
 		"inference_elapsed_ms": json.RawMessage(`81.25`),
-		"business_calls":       json.RawMessage(`6`),
+		"business_calls":       json.RawMessage(`25`),
 		"tool":                 json.RawMessage(`{"credential":"fixture-secret"}`),
 		"reasoning":            json.RawMessage(`"private reasoning"`),
 		"unresolved":           json.RawMessage(`["tuition", "arbitrary trace text"]`),
@@ -145,5 +145,10 @@ func TestConsultationDiagnosticsPreserveBoundedTrace(t *testing.T) {
 		if safe[key] != nil {
 			t.Errorf("preserved invalid %s", key)
 		}
+	}
+	metrics["business_calls"] = json.RawMessage(`12`)
+	copyConsultationMetrics("mcp_answer", metrics, safe)
+	if string(safe["business_calls"]) != "12" {
+		t.Fatal("dropped a valid R&D tool-call count")
 	}
 }

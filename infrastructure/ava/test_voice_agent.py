@@ -12,6 +12,34 @@ from src import voice_agent, voice_events
 
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_speech_chunks_preserve_long_response(self):
+        sentence = "Danh mục ghi nhận nhiều lĩnh vực đào tạo, trong đó có marketing và âm nhạc."
+        text = " ".join([sentence] * 12)
+        chunks = voice_agent.speech_chunks(text, 200)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(chunk) <= 200 for chunk in chunks))
+        self.assertEqual(" ".join(chunks), text)
+
+    async def test_long_speech_delivers_all_chunks_with_one_playback_receipt(self):
+        call_id = "long-consultation-fixture"
+        call = voice_events.calls[call_id] = voice_events.Call("1001", turn=2)
+        self.addCleanup(voice_events.calls.pop, call_id, None)
+        adapter = voice_agent.GPUStackTTS("gpustack_tts", {})
+        adapter.voice = "Mai Anh"
+        source = voice_agent.wav_bytes(struct.pack("<h", 850) * 2400, 24000)
+        sentence = "Danh mục ghi nhận nhiều lĩnh vực đào tạo, trong đó có marketing và âm nhạc."
+        text = " ".join([sentence] * 12)
+        with patch.dict("os.environ", {"TTS_BASE_URL": "http://fixture.invalid", "AVA_TTS_CHUNK_CHARS": "200"}), \
+                patch.object(adapter, "post", AsyncMock(return_value=(source, "audio/wav", 200, 0.01))) as post, \
+                patch.object(voice_events, "emit"), patch.object(voice_events, "artifact"):
+            output = b"".join([frame async for frame in adapter.synthesize(call_id, text, {})])
+        sent = [invocation.kwargs["json"]["input"] for invocation in post.await_args_list]
+        self.assertGreater(len(sent), 1)
+        self.assertEqual(" ".join(sent), text)
+        self.assertEqual(len(output) // 2, 800 * len(sent))
+        self.assertEqual(call.expected_samples, len(output) // 2)
+        self.assertEqual(call.playback_turn, 2)
+
     def test_agent_caller_extensions(self):
         with patch.object(voice_events, "calls", {}), patch.object(voice_events, "emit"):
             for extension in (*map(str, range(1001, 1009)), "9101"):

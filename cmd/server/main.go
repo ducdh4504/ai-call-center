@@ -100,6 +100,10 @@ func run() error {
 	if err != nil || demoSeconds < 60 || demoSeconds > 300 {
 		return errors.New("DEMO_TIMEOUT_SECONDS must be between 60 and 300")
 	}
+	playbackSeconds, err := strconv.Atoi(value("DEMO_PLAYBACK_TIMEOUT_SECONDS", "120"))
+	if err != nil || playbackSeconds < 10 || playbackSeconds > 300 {
+		return errors.New("DEMO_PLAYBACK_TIMEOUT_SECONDS must be between 10 and 300")
+	}
 	speechRate, err := strconv.ParseFloat(value("TTS_SPEECH_RATE", "1.10"), 64)
 	if err != nil || speechRate == 0 {
 		return errors.New("TTS_SPEECH_RATE must be between 0.5 and 2.0")
@@ -114,7 +118,7 @@ func run() error {
 		return err
 	}
 	lab := &demo.Runner{Store: db, Root: recordings, Providers: models, Enabled: os.Getenv("DEMO_ENABLED") == "1",
-		Address: "asterisk:5060", Secret: os.Getenv("DEMO_SIP_SECRET"), Timeout: time.Duration(demoSeconds) * time.Second}
+		Address: "asterisk:5060", Secret: os.Getenv("DEMO_SIP_SECRET"), Timeout: time.Duration(demoSeconds) * time.Second, PlaybackTimeout: time.Duration(playbackSeconds) * time.Second}
 	lab.Init(ctx)
 	pipe := recording.Pipeline{Store: db, Recordings: recordings, Uploads: uploaded, Normalized: normalized,
 		Provider: provider, Defaults: storage.JobOptions{Model: c.Model, Language: c.Language,

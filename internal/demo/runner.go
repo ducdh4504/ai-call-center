@@ -89,6 +89,7 @@ type Runner struct {
 	Enabled         bool
 	Address, Secret string
 	Timeout         time.Duration
+	PlaybackTimeout time.Duration
 	rootContext     context.Context
 	mu              sync.Mutex
 	active          string
@@ -315,7 +316,7 @@ func (r *Runner) agent(ctx context.Context, d *storage.DemoRun, a *phone, prepar
 		r.save(*d)
 	}
 	listen := func(turn int, before int64) error {
-		return m.listen(ctx, func() (bool, error) {
+		return m.listen(ctx, r.PlaybackTimeout, func() (bool, error) {
 			if d.CallID == "" {
 				d.CallID = r.link(d.ID)
 				if d.CallID != "" {

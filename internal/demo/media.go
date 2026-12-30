@@ -100,8 +100,11 @@ func (m *media) transmit(ctx context.Context, samples []byte) error {
 	return nil
 }
 
-func (m *media) listen(ctx context.Context, check func() (bool, error)) error {
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+func (m *media) listen(ctx context.Context, timeout time.Duration, check func() (bool, error)) error {
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	frame := time.NewTicker(20 * time.Millisecond)
 	defer frame.Stop()

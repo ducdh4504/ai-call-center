@@ -17,6 +17,7 @@ from src.pipelines.base import STTComponent, LLMComponent, TTSComponent
 from src import voice_events as events
 from src import consultation
 from src.skill_snapshot import cache as skill_cache
+from src.agent_response import MAX_RESPONSE_BYTES
 
 STAGES = {
     "stt": ("STT_BASE_URL", "STT_TRANSCRIBE_PATH", "/v1/audio/transcriptions", "AVA_STT_MODEL", "viegem-asr"),
@@ -25,8 +26,8 @@ STAGES = {
 }
 RATE = 16000
 FRAME = 640  # 20 ms of mono PCM16
-MAX_REPLY = 420
 TTS_LIMIT = 2_000_000
+PLAYBACK_LIMIT = 3_200_000
 HIDDEN = re.compile(
     r"<\s*(?:/?\s*(?:think|thinking|analysis|reasoning|reasoning_content|tool_calls?|tool_call_result|answer|final|response)\b|\|)"
     r"|\[(?:/?(?:analysis|reasoning|think|tool))\]|\x60{3}"
@@ -103,7 +104,7 @@ def final_content(payload):
             message.get("tool_calls") or message.get("function_call") or not isinstance(content, str)):
         return ""
     text = content.strip()
-    if not text or len(text) > MAX_REPLY or HIDDEN.search(text):
+    if not text or len(text.encode("utf-8")) > MAX_RESPONSE_BYTES or HIDDEN.search(text):
         return ""
     return text
 
@@ -315,6 +316,28 @@ async def convert_playback(source, kind):
     return pcm
 
 
+def speech_chunks(text, limit):
+    chunks = []
+    current = ""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text.strip()):
+        if current and len(current) + len(sentence) + 1 > limit:
+            chunks.append(current)
+            current = ""
+        if len(sentence) > limit:
+            for word in sentence.split():
+                if len(word) > limit:
+                    raise ValueError("Speech token exceeds provider bound")
+                if current and len(current) + len(word) + 1 > limit:
+                    chunks.append(current)
+                    current = ""
+                current = f"{current} {word}".strip()
+        elif sentence:
+            current = f"{current} {sentence}".strip()
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 class GPUStackTTS(GPUStackComponent, TTSComponent):
     def __init__(self, key, options):
         super().__init__(key, options)
@@ -354,7 +377,7 @@ class GPUStackTTS(GPUStackComponent, TTSComponent):
                         message="The call's saved voice profile could not be loaded.", model=model, **diagnostic)
             release(call_id)
             return
-        if not text or len(text) > MAX_REPLY or HIDDEN.search(text) or contains_key(text):
+        if not text or len(text.encode("utf-8")) > MAX_RESPONSE_BYTES or HIDDEN.search(text) or contains_key(text):
             events.emit(call_id, "tts", "failed", code="unsafe_text", message="No usable customer-facing text.",
                         model=model, **diagnostic)
             release(call_id)
@@ -369,31 +392,45 @@ class GPUStackTTS(GPUStackComponent, TTSComponent):
             return
         diagnostic["requested_voice"] = self.voice
         diagnostic["speech_rate"] = rate
-        result = await self.post(call_id, model, diagnostic=diagnostic,
-                                 json={"model": model, "voice": self.voice, "input": text,
-                                       "response_format": requested, "speed": rate})
-        if result is None:
-            return
-        audio, media, status, elapsed = result
         start = time.monotonic()
         try:
-            kind, metadata = source_format(audio, media, requested)
-        except (ValueError, wave.Error, EOFError):
-            events.emit(call_id, "tts", "failed", elapsed=elapsed, code="invalid_audio",
-                        message="GPUStack returned invalid or unsupported speech bytes.",
-                        http_status=status, model=model, media_type=media, **diagnostic)
+            chunks = speech_chunks(text, setting("AVA_TTS_CHUNK_CHARS", 360, 160, 480))
+        except ValueError:
+            events.emit(call_id, "tts", "failed", code="invalid_speech_chunks", model=model, **diagnostic)
             release(call_id)
             return
-        events.emit(call_id, "tts", "completed", elapsed=elapsed, model=model, http_status=status,
-                    media_type=media, format=kind, bytes=len(audio), **metadata, **diagnostic)
-        events.artifact(call_id, f"tts.{kind}", audio)
-        try:
-            pcm = await convert_playback(audio, kind)
-        except (OSError, ValueError, TimeoutError):
-            events.emit(call_id, "conversion", "failed", elapsed=time.monotonic()-start,
-                        code="decode_failed", message="TTS audio could not be converted into playable PCM.")
-            release(call_id)
-            return
+        pcm = bytearray()
+        for index, chunk in enumerate(chunks, 1):
+            if events.obsolete():
+                return
+            result = await self.post(call_id, model, diagnostic=diagnostic,
+                                     json={"model": model, "voice": self.voice, "input": chunk,
+                                           "response_format": requested, "speed": rate})
+            if result is None:
+                return
+            audio, media, status, elapsed = result
+            try:
+                kind, metadata = source_format(audio, media, requested)
+            except (ValueError, wave.Error, EOFError):
+                events.emit(call_id, "tts", "failed", elapsed=elapsed, code="invalid_audio",
+                            message="GPUStack returned invalid or unsupported speech bytes.",
+                            http_status=status, model=model, media_type=media, **diagnostic)
+                release(call_id)
+                return
+            events.emit(call_id, "tts", "completed", elapsed=elapsed, model=model, http_status=status,
+                        media_type=media, format=kind, bytes=len(audio), chunk=index, chunks=len(chunks),
+                        **metadata, **diagnostic)
+            label = "tts" if len(chunks) == 1 else f"tts-{index}"
+            events.artifact(call_id, f"{label}.{kind}", audio)
+            try:
+                pcm.extend(await convert_playback(audio, kind))
+                if len(pcm) > PLAYBACK_LIMIT:
+                    raise ValueError("Aggregate playback bound exceeded")
+            except (OSError, ValueError, TimeoutError):
+                events.emit(call_id, "conversion", "failed", elapsed=time.monotonic()-start,
+                            code="decode_failed", message="TTS audio could not be converted into bounded playable PCM.")
+                release(call_id)
+                return
         call = events.calls.get(call_id)
         if not call or events.obsolete():
             return
@@ -407,7 +444,7 @@ class GPUStackTTS(GPUStackComponent, TTSComponent):
                     **({"assistant": text} if call.turn == 0 and call.dialog is None else {}))
         events.artifact(call_id, "playback.wav", wav_bytes(pcm, 8000))
         for i in range(0, len(pcm), 1600):
-            yield pcm[i:i+1600]
+            yield bytes(pcm[i:i+1600])
 
 
 def barge_thresholds():

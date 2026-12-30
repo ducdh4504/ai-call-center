@@ -65,7 +65,7 @@ func projectCourseKnowledge(value any) (any, error) {
 	var blocks []any
 	for _, block := range boundedRows(record["blocks"], 16) {
 		excerpt, _ := block["excerpt"].(string)
-		if block["curation_status"] != "advisor_curated" || excerpt == "" || utf8.RuneCountInString(excerpt) > 950 {
+		if block["curation_status"] != "advisor_curated" || excerpt == "" || utf8.RuneCountInString(excerpt) > 1900 {
 			continue
 		}
 		blocks = append(blocks, pickFields(block, "aspect", "title", "excerpt", "tier", "source", "curation_status"))
